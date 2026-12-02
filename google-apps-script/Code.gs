@@ -1,39 +1,29 @@
 /**
  * VOWSSS DIGITAL — Google Apps Script Backend untuk QR Check-In Tamu Undangan
  *
- * Cara Setup di Google Sheets:
- * 1. Buat Google Sheet baru dengan nama tab: DaftarTamu
- * 2. Jalankan fungsi `setupGuestSheet()` sekali untuk membuat header kolom & contoh data.
- * 3. Jalankan fungsi `generateMissingTokens()` kapan saja setelah menambah daftar nama tamu
- *    untuk menghasilkan token unik + link personal `https://vowsss.com/?to=...&token=...`.
- * 4. (Opsional Keamanan) Buka Project Settings -> Script Properties -> Tambahkan:
- *    - `APPS_SCRIPT_SECRET`: string rahasia yang sama dengan `APPS_SCRIPT_SECRET` di server.
- *    - `INVITATION_BASE_URL`: contoh `https://vowsss.com/`
- * 5. Deploy -> New deployment -> Web app -> Execute as: Me -> Who has access: Anyone.
- * 6. Salin Web App URL ke secret `GOOGLE_APPS_SCRIPT_URL` di server aplikasi.
+ * Mendukung API JSON:
+ * 1) lookupGuest: { action: "lookupGuest", secret, token, event_id }
+ * 2) checkIn:     { action: "checkIn", secret, passcode, token, event_id }
+ * 3) list / create (manajemen daftar tamu & pembuatan token unik otomatis)
  */
 
 var SHEET_NAME = 'DaftarTamu';
-var COL_NAME = 1;       // A: nama_tamu
-var COL_TOKEN = 2;      // B: token
-var COL_LINK = 3;       // C: link_undangan
-var COL_CATEGORY = 4;   // D: kategori
-var COL_QUOTA = 5;      // E: kuota_tamu
-var COL_STATUS = 6;     // F: status_kehadiran (BELUM_HADIR | HADIR)
-var COL_CHECKIN_AT = 7; // G: waktu_checkin
-var COL_NOTE = 8;       // H: keterangan_petugas
+var COL_EVENT_ID = 1;   // A: event_id
+var COL_NAME = 2;       // B: nama_tamu
+var COL_TOKEN = 3;      // C: token
+var COL_LINK = 4;       // D: link_undangan
+var COL_CATEGORY = 5;   // E: kategori
+var COL_QUOTA = 6;      // F: kuota_tamu
+var COL_STATUS = 7;     // G: status_kehadiran (BELUM_HADIR | HADIR)
+var COL_CHECKIN_AT = 8; // H: waktu_checkin
+var COL_NOTE = 9;       // I: keterangan_petugas
 
 function getBaseUrl_() {
   var props = PropertiesService.getScriptProperties();
   var configured = props.getProperty('INVITATION_BASE_URL');
-  return configured && configured.trim() ? configured.trim().replace(/\/+$/, '') + '/' : 'https://vowsss.com/';
-}
-
-function normalizeText_(val) {
-  return String(val || '')
-    .trim()
-    .toLowerCase()
-    .replace(/\s+/g, ' ');
+  return configured && configured.trim()
+    ? configured.trim().replace(/\/+$/, '') + '/'
+    : 'https://vowsss.com/';
 }
 
 function generateSecureToken_() {
@@ -53,6 +43,7 @@ function setupGuestSheet() {
   }
 
   var headers = [
+    'event_id',
     'nama_tamu',
     'token',
     'link_undangan',
@@ -69,17 +60,17 @@ function setupGuestSheet() {
   if (sheet.getLastRow() < 2) {
     var baseUrl = getBaseUrl_();
     var sampleGuests = [
-      ['Hadi', 'VWS-HADI84K2', '', 'VIP', 2, 'BELUM_HADIR', '', ''],
-      ['Siti Rahma', 'VWS-SITI39P7', '', 'Keluarga', 2, 'BELUM_HADIR', '', ''],
-      ['Dewi Lestari', 'VWS-DEWI51R8', '', 'Teman Kuliah', 1, 'BELUM_HADIR', '', '']
+      ['EVENT001', 'Hadi', 'VWS-HADI84K2', '', 'VIP', 2, 'BELUM_HADIR', '', ''],
+      ['EVENT001', 'Siti Rahma', 'VWS-SITI39P7', '', 'Keluarga', 2, 'BELUM_HADIR', '', ''],
+      ['EVENT001', 'Dewi Lestari', 'VWS-DEWI51R8', '', 'Teman Kuliah', 1, 'BELUM_HADIR', '', '']
     ];
     for (var i = 0; i < sampleGuests.length; i++) {
-      sampleGuests[i][2] =
+      sampleGuests[i][3] =
         baseUrl +
         '?to=' +
-        encodeURIComponent(sampleGuests[i][0]) +
+        encodeURIComponent(sampleGuests[i][1]) +
         '&token=' +
-        encodeURIComponent(sampleGuests[i][1]);
+        encodeURIComponent(sampleGuests[i][2]);
     }
     sheet.getRange(2, 1, sampleGuests.length, headers.length).setValues(sampleGuests);
   }
@@ -94,7 +85,7 @@ function generateMissingTokens() {
   if (lastRow < 2) return;
 
   var baseUrl = getBaseUrl_();
-  var range = sheet.getRange(2, 1, lastRow - 1, 8);
+  var range = sheet.getRange(2, 1, lastRow - 1, 9);
   var values = range.getValues();
   var existingTokens = {};
 
@@ -106,6 +97,10 @@ function generateMissingTokens() {
   for (var r = 0; r < values.length; r++) {
     var name = String(values[r][COL_NAME - 1] || '').trim();
     if (!name) continue;
+
+    if (!values[r][COL_EVENT_ID - 1]) {
+      values[r][COL_EVENT_ID - 1] = 'EVENT001';
+    }
 
     var token = String(values[r][COL_TOKEN - 1] || '').trim();
     if (!token) {
@@ -142,23 +137,30 @@ function verifySecret_(payloadSecret) {
   return String(payloadSecret || '') === String(configuredSecret);
 }
 
-function findGuestByTokenAndName_(sheet, toName, token) {
+function verifyStaffPasscode_(payloadPasscode) {
+  var configuredPasscode = PropertiesService.getScriptProperties().getProperty('STAFF_PASSCODE');
+  if (!configuredPasscode) return true;
+  return String(payloadPasscode || '') === String(configuredPasscode);
+}
+
+function findGuestByToken_(sheet, token, eventId) {
   var lastRow = sheet.getLastRow();
   if (lastRow < 2) return null;
 
-  var rows = sheet.getRange(2, 1, lastRow - 1, 8).getValues();
+  var rows = sheet.getRange(2, 1, lastRow - 1, 9).getValues();
   var cleanToken = String(token || '').trim();
-  var cleanName = normalizeText_(toName);
+  var cleanEventId = String(eventId || '').trim();
 
   for (var i = 0; i < rows.length; i++) {
     var rowToken = String(rows[i][COL_TOKEN - 1] || '').trim();
-    if (rowToken && rowToken === cleanToken) {
-      var rowName = String(rows[i][COL_NAME - 1] || '').trim();
-      var nameMatches = !cleanName || normalizeText_(rowName) === cleanName;
+    var rowEventId = String(rows[i][COL_EVENT_ID - 1] || '').trim();
+    var eventMatches = !cleanEventId || !rowEventId || rowEventId === cleanEventId;
+
+    if (rowToken && rowToken === cleanToken && eventMatches) {
       return {
         rowIndex: i + 2,
-        nameMatches: nameMatches,
-        guestName: rowName,
+        event_id: rowEventId || cleanEventId || 'EVENT001',
+        guestName: String(rows[i][COL_NAME - 1] || '').trim(),
         token: rowToken,
         category: String(rows[i][COL_CATEGORY - 1] || 'Tamu Undangan'),
         quota: Number(rows[i][COL_QUOTA - 1] || 1),
@@ -181,7 +183,8 @@ function doPost(e) {
       return jsonResponse_({ ok: false, error: 'Unauthorized secret.' });
     }
 
-    var action = String(body.action || 'validate');
+    var action = String(body.action || 'lookupGuest');
+    var eventId = String(body.event_id || 'EVENT001').trim();
     var ss = SpreadsheetApp.getActiveSpreadsheet();
     var sheet = ss.getSheetByName(SHEET_NAME);
     if (!sheet) {
@@ -192,10 +195,13 @@ function doPost(e) {
       var lastRow = sheet.getLastRow();
       var guests = [];
       if (lastRow >= 2) {
-        var data = sheet.getRange(2, 1, lastRow - 1, 8).getValues();
+        var data = sheet.getRange(2, 1, lastRow - 1, 9).getValues();
         for (var i = 0; i < data.length; i++) {
-          if (!data[i][0]) continue;
+          if (!data[i][COL_NAME - 1]) continue;
+          var rEvent = String(data[i][COL_EVENT_ID - 1] || 'EVENT001').trim();
+          if (eventId && rEvent && rEvent !== eventId) continue;
           guests.push({
+            event_id: rEvent,
             guestName: String(data[i][COL_NAME - 1] || ''),
             token: String(data[i][COL_TOKEN - 1] || ''),
             invitationUrl: String(data[i][COL_LINK - 1] || ''),
@@ -226,10 +232,21 @@ function doPost(e) {
         '&token=' +
         encodeURIComponent(newToken);
 
-      sheet.appendRow([newName, newToken, newLink, newCategory, newQuota, 'BELUM_HADIR', '', '']);
+      sheet.appendRow([
+        eventId,
+        newName,
+        newToken,
+        newLink,
+        newCategory,
+        newQuota,
+        'BELUM_HADIR',
+        '',
+        ''
+      ]);
       return jsonResponse_({
         ok: true,
         guest: {
+          event_id: eventId,
           guestName: newName,
           token: newToken,
           invitationUrl: newLink,
@@ -242,44 +259,33 @@ function doPost(e) {
       });
     }
 
-    var toName = String(body.to || '').trim();
     var token = String(body.token || '').trim();
     if (!token) {
       return jsonResponse_({
         ok: false,
         valid: false,
-        reason: 'MISSING_TOKEN',
-        error: 'Token undangan tidak ditemukan di QR Code.'
+        error: 'Token undangan tidak ditemukan.'
       });
     }
 
-    var found = findGuestByTokenAndName_(sheet, toName, token);
+    var found = findGuestByToken_(sheet, token, eventId);
     if (!found) {
       return jsonResponse_({
         ok: false,
         valid: false,
-        reason: 'INVALID_TOKEN',
-        error: 'Token undangan tidak terdaftar di database Google Sheets.'
-      });
-    }
-
-    if (!found.nameMatches) {
-      return jsonResponse_({
-        ok: false,
-        valid: false,
-        reason: 'NAME_MISMATCH',
-        error: 'Nama tamu pada URL (?to=' + toName + ') tidak cocok dengan pemilik token.'
+        error: 'Token undangan tidak terdaftar untuk event ' + eventId + '.'
       });
     }
 
     var alreadyCheckedIn = found.status === 'HADIR' || Boolean(found.checkedInAt);
 
-    if (action === 'validate') {
+    if (action === 'lookupGuest' || action === 'validate') {
       return jsonResponse_({
         ok: true,
         valid: true,
         alreadyCheckedIn: alreadyCheckedIn,
         guest: {
+          event_id: found.event_id,
           guestName: found.guestName,
           token: found.token,
           category: found.category,
@@ -291,15 +297,24 @@ function doPost(e) {
       });
     }
 
-    if (action === 'confirm') {
+    if (action === 'checkIn' || action === 'confirm') {
+      if (!verifyStaffPasscode_(body.passcode)) {
+        return jsonResponse_({
+          ok: false,
+          valid: true,
+          alreadyCheckedIn: alreadyCheckedIn,
+          error: 'Passcode petugas tidak sesuai.'
+        });
+      }
+
       if (alreadyCheckedIn) {
         return jsonResponse_({
           ok: false,
           valid: true,
           alreadyCheckedIn: true,
-          reason: 'ALREADY_CHECKED_IN',
-          error: 'Token sudah pernah digunakan untuk check-in pada ' + found.checkedInAt,
+          error: 'Token sudah digunakan untuk check-in pada ' + found.checkedInAt,
           guest: {
+            event_id: found.event_id,
             guestName: found.guestName,
             token: found.token,
             category: found.category,
@@ -327,6 +342,7 @@ function doPost(e) {
         alreadyCheckedIn: false,
         checkedInAt: nowFormatted,
         guest: {
+          event_id: found.event_id,
           guestName: found.guestName,
           token: found.token,
           category: found.category,

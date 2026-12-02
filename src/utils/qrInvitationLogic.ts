@@ -3,6 +3,7 @@ import QRCode from 'qrcode';
 export interface ParsedInvitationParams {
   to: string;
   token: string;
+  eventId: string;
   hasPersonalGuest: boolean;
   hasToken: boolean;
   openCheckin: boolean;
@@ -13,6 +14,7 @@ export interface ParsedQrScanResult {
   url: string;
   to: string;
   token: string;
+  eventId: string;
   error?: string;
 }
 
@@ -35,11 +37,14 @@ export function parseInvitationParams(search: string): ParsedInvitationParams {
   const to = sanitizeGuestName(params.get('to'));
   const rawToken = (params.get('token') || '').trim();
   const token = sanitizeToken(rawToken);
+  const rawEventId = (params.get('event_id') || params.get('eventId') || '').trim();
+  const eventId = VALID_TOKEN_RE.test(rawEventId) ? rawEventId : '';
   const checkinParam = (params.get('checkin') || params.get('mode') || '').trim().toLowerCase();
 
   return {
     to,
     token,
+    eventId,
     hasPersonalGuest: to.length > 0,
     hasToken: token.length > 0,
     openCheckin: checkinParam === '1' || checkinParam === 'true' || checkinParam === 'checkin',
@@ -91,7 +96,7 @@ export function buildCanonicalInvitationUrl(
 export function parseScannedQrPayload(rawText: string): ParsedQrScanResult {
   const trimmed = (rawText || '').trim();
   if (!trimmed) {
-    return { valid: false, url: '', to: '', token: '', error: 'Data QR Code kosong.' };
+    return { valid: false, url: '', to: '', token: '', eventId: '', error: 'Data QR Code kosong.' };
   }
 
   let parsedUrl: URL;
@@ -103,6 +108,7 @@ export function parseScannedQrPayload(rawText: string): ParsedQrScanResult {
       url: trimmed,
       to: '',
       token: '',
+      eventId: '',
       error: 'Format QR Code harus berupa URL undangan yang valid.',
     };
   }
@@ -113,6 +119,7 @@ export function parseScannedQrPayload(rawText: string): ParsedQrScanResult {
       url: '',
       to: '',
       token: '',
+      eventId: '',
       error: 'Protokol QR Code tidak diizinkan.',
     };
   }
@@ -120,6 +127,8 @@ export function parseScannedQrPayload(rawText: string): ParsedQrScanResult {
   const to = sanitizeGuestName(parsedUrl.searchParams.get('to'));
   const rawToken = (parsedUrl.searchParams.get('token') || '').trim();
   const token = sanitizeToken(rawToken);
+  const rawEventId = (parsedUrl.searchParams.get('event_id') || parsedUrl.searchParams.get('eventId') || '').trim();
+  const eventId = VALID_TOKEN_RE.test(rawEventId) ? rawEventId : '';
 
   if (!to) {
     return {
@@ -127,6 +136,7 @@ export function parseScannedQrPayload(rawText: string): ParsedQrScanResult {
       url: parsedUrl.toString(),
       to: '',
       token,
+      eventId,
       error: 'Parameter nama tamu (?to=...) tidak ditemukan pada QR Code.',
     };
   }
@@ -137,6 +147,7 @@ export function parseScannedQrPayload(rawText: string): ParsedQrScanResult {
       url: parsedUrl.toString(),
       to,
       token: '',
+      eventId,
       error: 'Token unik undangan (?token=...) wajib ada dan tidak boleh diubah.',
     };
   }
@@ -146,6 +157,7 @@ export function parseScannedQrPayload(rawText: string): ParsedQrScanResult {
     url: parsedUrl.toString(),
     to,
     token,
+    eventId,
   };
 }
 

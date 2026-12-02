@@ -101,6 +101,7 @@ export default function App() {
     const qs = new URLSearchParams({
       to: parsedParams.to,
       token: parsedParams.token,
+      event_id: parsedParams.eventId || INVITATION_DATA.eventId,
     }).toString();
 
     fetch(`/api/invitation/guest?${qs}`)

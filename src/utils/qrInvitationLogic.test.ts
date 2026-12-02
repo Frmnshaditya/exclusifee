@@ -35,10 +35,11 @@ test('buildCanonicalInvitationUrl builds full personalized URL with token', () =
 });
 
 test('parseScannedQrPayload validates personalized check-in QR URLs', () => {
-  const ok = parseScannedQrPayload('https://vowsss.com/?to=hadi&token=VWS-HADI-84K2M9');
+  const ok = parseScannedQrPayload('https://vowsss.com/?to=hadi&token=VWS-HADI-84K2M9&event_id=EVENT001');
   assert.equal(ok.valid, true);
   assert.equal(ok.to, 'hadi');
   assert.equal(ok.token, 'VWS-HADI-84K2M9');
+  assert.equal(ok.eventId, 'EVENT001');
 
   const missingToken = parseScannedQrPayload('https://vowsss.com/?to=hadi');
   assert.equal(missingToken.valid, false);

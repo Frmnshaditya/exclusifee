@@ -2,22 +2,26 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import jsQR from 'jsqr';
 import {
   Camera,
+  Check,
   CheckCircle2,
   Copy,
-  Check,
   KeyRound,
+  Keyboard,
   Plus,
   QrCode,
   RefreshCw,
+  RotateCcw,
   ShieldAlert,
   ShieldCheck,
-  Upload,
+  SwitchCamera,
   Users,
   X,
 } from 'lucide-react';
+import { INVITATION_DATA } from '../data/invitationData';
 import { parseScannedQrPayload } from '../utils/qrInvitationLogic';
 
 interface CheckinGuestInfo {
+  event_id?: string;
   guestName: string;
   token: string;
   category: string;
@@ -39,6 +43,35 @@ interface ValidationState {
 interface CheckinScannerModalProps {
   isOpen: boolean;
   onClose: () => void;
+}
+
+interface DetectedBarcode {
+  rawValue?: string;
+}
+
+interface BarcodeDetectorInstance {
+  detect: (source: ImageBitmapSource) => Promise<DetectedBarcode[]>;
+}
+
+type BarcodeDetectorConstructor = new (options?: {
+  formats?: string[];
+}) => BarcodeDetectorInstance;
+
+function describeCameraError(err: unknown): string {
+  const name = err instanceof DOMException ? err.name : '';
+  if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+    return 'Izin kamera ditolak oleh browser. Izinkan akses kamera pada ikon gembok di address bar lalu tekan Muat Ulang Kamera.';
+  }
+  if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+    return 'Kamera tidak ditemukan pada perangkat ini.';
+  }
+  if (name === 'NotReadableError' || name === 'TrackStartError') {
+    return 'Kamera sedang digunakan aplikasi lain. Tutup aplikasi lain lalu tekan Muat Ulang Kamera.';
+  }
+  if (name === 'SecurityError') {
+    return 'Akses kamera memerlukan koneksi HTTPS yang aman.';
+  }
+  return 'Tidak dapat mengaktifkan kamera pada browser ini. Pastikan izin kamera aktif lalu muat ulang.';
 }
 
 export const CheckinScannerModal: React.FC<CheckinScannerModalProps> = ({
@@ -65,9 +98,13 @@ export const CheckinScannerModal: React.FC<CheckinScannerModalProps> = ({
 
   const [activeTab, setActiveTab] = useState<'scan' | 'guests'>('scan');
 
-  // Scanner state
+  // Camera & scanner state
   const [cameraActive, setCameraActive] = useState(false);
+  const [cameraStarting, setCameraStarting] = useState(false);
+  const [streamVersion, setStreamVersion] = useState(0);
+  const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
   const [cameraError, setCameraError] = useState<string | null>(null);
+  const [showManualInput, setShowManualInput] = useState(false);
   const [manualUrlInput, setManualUrlInput] = useState('');
   const [staffNote, setStaffNote] = useState('');
   const [validating, setValidating] = useState(false);
@@ -89,7 +126,20 @@ export const CheckinScannerModal: React.FC<CheckinScannerModalProps> = ({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const rafRef = useRef<number | null>(null);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const cameraStartingRef = useRef(false);
+  const staffTokenRef = useRef<string | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    staffTokenRef.current = staffToken;
+  }, [staffToken]);
 
   const stopCamera = useCallback(() => {
     if (rafRef.current !== null) {
@@ -100,6 +150,11 @@ export const CheckinScannerModal: React.FC<CheckinScannerModalProps> = ({
       streamRef.current.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
     }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+    cameraStartingRef.current = false;
+    setCameraStarting(false);
     setCameraActive(false);
   }, []);
 
@@ -172,7 +227,8 @@ export const CheckinScannerModal: React.FC<CheckinScannerModalProps> = ({
 
   const validateScannedPayload = useCallback(
     async (rawText: string) => {
-      if (!staffToken) return;
+      const activeToken = staffTokenRef.current;
+      if (!activeToken) return;
       setConfirmSuccessMsg(null);
       const parsed = parseScannedQrPayload(rawText);
       if (!parsed.valid) {
@@ -191,9 +247,13 @@ export const CheckinScannerModal: React.FC<CheckinScannerModalProps> = ({
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            Authorization: `Bearer ${staffToken}`,
+            Authorization: `Bearer ${activeToken}`,
           },
-          body: JSON.stringify({ to: parsed.to, token: parsed.token }),
+          body: JSON.stringify({
+            to: parsed.to,
+            token: parsed.token,
+            event_id: parsed.eventId || INVITATION_DATA.eventId,
+          }),
         });
         const data = await res.json();
         if (res.status === 401) {
@@ -227,93 +287,230 @@ export const CheckinScannerModal: React.FC<CheckinScannerModalProps> = ({
         setValidating(false);
       }
     },
-    [staffToken]
+    []
   );
 
-  const startCamera = async () => {
-    setCameraError(null);
-    if (!navigator.mediaDevices?.getUserMedia) {
-      setCameraError('Kamera tidak tersedia pada browser ini. Gunakan upload PNG atau tempel URL.');
-      return;
-    }
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: 'environment' } },
-        audio: false,
-      });
-      streamRef.current = stream;
-      setCameraActive(true);
+  const startCamera = useCallback(
+    async (preferredFacing: 'environment' | 'user' = facingMode) => {
+      if (cameraStartingRef.current) return;
+      cameraStartingRef.current = true;
+      setCameraStarting(true);
+      setCameraError(null);
 
-      const scanCanvas = document.createElement('canvas');
-      const scanCtx = scanCanvas.getContext('2d', { willReadFrequently: true });
+      // Clean any prior stream before opening a new one
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach((t) => t.stop());
+        streamRef.current = null;
+      }
 
-      const tick = () => {
-        const video = videoRef.current;
-        if (video && video.readyState === video.HAVE_ENOUGH_DATA && scanCtx) {
-          scanCanvas.width = video.videoWidth;
-          scanCanvas.height = video.videoHeight;
-          scanCtx.drawImage(video, 0, 0, scanCanvas.width, scanCanvas.height);
-          const imageData = scanCtx.getImageData(0, 0, scanCanvas.width, scanCanvas.height);
-          const decoded = jsQR(imageData.data, imageData.width, imageData.height, {
-            inversionAttempts: 'dontInvert',
+      if (
+        typeof navigator === 'undefined' ||
+        !navigator.mediaDevices ||
+        typeof navigator.mediaDevices.getUserMedia !== 'function'
+      ) {
+        cameraStartingRef.current = false;
+        setCameraStarting(false);
+        setCameraActive(false);
+        setCameraError(
+          'Browser atau koneksi saat ini tidak mendukung akses kamera langsung.'
+        );
+        return;
+      }
+
+      try {
+        let stream: MediaStream;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: {
+              facingMode: { ideal: preferredFacing },
+              width: { ideal: 1280 },
+              height: { ideal: 720 },
+            },
+            audio: false,
           });
-          if (decoded && decoded.data) {
-            stopCamera();
-            setManualUrlInput(decoded.data);
-            void validateScannedPayload(decoded.data);
-            return;
+        } catch (constraintErr) {
+          const name = constraintErr instanceof DOMException ? constraintErr.name : '';
+          if (
+            name === 'OverconstrainedError' ||
+            name === 'ConstraintNotSatisfiedError' ||
+            name === 'NotFoundError'
+          ) {
+            stream = await navigator.mediaDevices.getUserMedia({
+              video: true,
+              audio: false,
+            });
+          } else {
+            throw constraintErr;
           }
         }
-        rafRef.current = requestAnimationFrame(tick);
-      };
 
-      window.setTimeout(() => {
-        if (videoRef.current && streamRef.current) {
-          videoRef.current.srcObject = streamRef.current;
-          void videoRef.current.play().catch(() => {});
-          rafRef.current = requestAnimationFrame(tick);
-        }
-      }, 60);
-    } catch {
-      setCameraError('Izin kamera ditolak atau tidak ditemukan. Gunakan upload gambar PNG atau tempel URL.');
-      stopCamera();
-    }
-  };
-
-  const handleFileDecode = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-
-    const reader = new FileReader();
-    reader.onload = () => {
-      const img = new Image();
-      img.onload = () => {
-        const canvas = document.createElement('canvas');
-        canvas.width = img.width;
-        canvas.height = img.height;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return;
-        ctx.drawImage(img, 0, 0);
-        const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-        const decoded = jsQR(imgData.data, imgData.width, imgData.height, {
-          inversionAttempts: 'attemptBoth',
-        });
-        if (!decoded?.data) {
-          setValidation({
-            scannedUrl: '',
-            valid: false,
-            alreadyCheckedIn: false,
-            error: 'QR Code tidak terbaca dari gambar tersebut.',
-          });
+        if (!mountedRef.current) {
+          stream.getTracks().forEach((t) => t.stop());
           return;
         }
-        setManualUrlInput(decoded.data);
-        void validateScannedPayload(decoded.data);
-      };
-      img.src = String(reader.result || '');
+
+        streamRef.current = stream;
+        cameraStartingRef.current = false;
+        setCameraStarting(false);
+        setCameraActive(true);
+        setStreamVersion((v) => v + 1);
+      } catch (err) {
+        if (!mountedRef.current) return;
+        cameraStartingRef.current = false;
+        setCameraStarting(false);
+        setCameraActive(false);
+        setCameraError(describeCameraError(err));
+      }
+    },
+    [facingMode]
+  );
+
+  // Attach MediaStream to mounted <video> element and run QR frame decoder loop
+  useEffect(() => {
+    if (!cameraActive || !streamRef.current || !videoRef.current) return;
+
+    const video = videoRef.current;
+    const stream = streamRef.current;
+    let cancelled = false;
+
+    if (video.srcObject !== stream) {
+      video.srcObject = stream;
+    }
+    video.setAttribute('playsinline', 'true');
+    video.muted = true;
+    void video.play().catch(() => {});
+
+    const scanCanvas = document.createElement('canvas');
+    const scanCtx = scanCanvas.getContext('2d', { willReadFrequently: true });
+
+    const BarcodeDetectorApi =
+      typeof window !== 'undefined'
+        ? (window as unknown as { BarcodeDetector?: BarcodeDetectorConstructor })
+            .BarcodeDetector
+        : undefined;
+
+    let nativeDetector: BarcodeDetectorInstance | null = null;
+    if (BarcodeDetectorApi) {
+      try {
+        nativeDetector = new BarcodeDetectorApi({ formats: ['qr_code'] });
+      } catch {
+        nativeDetector = null;
+      }
+    }
+
+    let lastScanAt = 0;
+    let detecting = false;
+
+    const handleDecoded = (decodedText: string) => {
+      if (cancelled) return;
+      cancelled = true;
+      stopCamera();
+      setManualUrlInput(decodedText);
+      void validateScannedPayload(decodedText);
     };
-    reader.readAsDataURL(file);
+
+    const tick = (now: number) => {
+      if (cancelled) return;
+
+      if (
+        !detecting &&
+        now - lastScanAt >= 120 &&
+        video.readyState >= video.HAVE_CURRENT_DATA &&
+        video.videoWidth > 0 &&
+        video.videoHeight > 0
+      ) {
+        lastScanAt = now;
+        detecting = true;
+
+        const runFrame = async () => {
+          try {
+            if (nativeDetector) {
+              try {
+                const results = await nativeDetector.detect(video);
+                const firstRaw = results.find((item) => item.rawValue)?.rawValue;
+                if (firstRaw) {
+                  handleDecoded(firstRaw);
+                  return;
+                }
+              } catch {
+                // Fall back to jsQR cleanly on unsupported sources
+              }
+            }
+
+            if (scanCtx) {
+              const scale = Math.min(1, 720 / Math.max(video.videoWidth, video.videoHeight));
+              const targetW = Math.max(1, Math.round(video.videoWidth * scale));
+              const targetH = Math.max(1, Math.round(video.videoHeight * scale));
+              if (scanCanvas.width !== targetW || scanCanvas.height !== targetH) {
+                scanCanvas.width = targetW;
+                scanCanvas.height = targetH;
+              }
+              scanCtx.drawImage(video, 0, 0, targetW, targetH);
+              const imageData = scanCtx.getImageData(0, 0, targetW, targetH);
+              const decoded = jsQR(imageData.data, imageData.width, imageData.height, {
+                inversionAttempts: 'attemptBoth',
+              });
+              if (decoded?.data) {
+                handleDecoded(decoded.data);
+                return;
+              }
+            }
+          } finally {
+            detecting = false;
+          }
+        };
+
+        void runFrame();
+      }
+
+      if (!cancelled) {
+        rafRef.current = requestAnimationFrame(tick);
+      }
+    };
+
+    rafRef.current = requestAnimationFrame(tick);
+
+    return () => {
+      cancelled = true;
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+    };
+  }, [cameraActive, streamVersion, stopCamera, validateScannedPayload]);
+
+  // Automatically open camera when authenticated on Scan tab with no active validation result
+  useEffect(() => {
+    if (
+      isOpen &&
+      staffToken &&
+      activeTab === 'scan' &&
+      !validation &&
+      !cameraActive &&
+      !cameraStartingRef.current &&
+      !cameraError
+    ) {
+      void startCamera(facingMode);
+    }
+  }, [isOpen, staffToken, activeTab, validation, cameraActive, cameraError, facingMode, startCamera]);
+
+  const handleSwitchCamera = () => {
+    const nextFacing = facingMode === 'environment' ? 'user' : 'environment';
+    setFacingMode(nextFacing);
+    void startCamera(nextFacing);
+  };
+
+  const handleScanNextGuest = () => {
+    setValidation(null);
+    setConfirmSuccessMsg(null);
+    setManualUrlInput('');
+    setStaffNote('');
+    setCameraError(null);
+    void startCamera(facingMode);
   };
 
   const handleConfirmCheckin = async () => {
@@ -331,6 +528,7 @@ export const CheckinScannerModal: React.FC<CheckinScannerModalProps> = ({
         body: JSON.stringify({
           to: parsed.to,
           token: validation.guest.token,
+          event_id: parsed.eventId || validation.guest.event_id || INVITATION_DATA.eventId,
           note: staffNote.trim(),
         }),
       });
@@ -394,9 +592,16 @@ export const CheckinScannerModal: React.FC<CheckinScannerModalProps> = ({
         setAuthError(data.error || 'Gagal memverifikasi passcode.');
         return;
       }
+      staffTokenRef.current = data.accessToken;
       setStaffToken(data.accessToken);
       setPasscodeInput('');
       setAuthStatus((prev) => ({ ...prev, claimed: true }));
+      setActiveTab('scan');
+      setValidation(null);
+      setConfirmSuccessMsg(null);
+      setCameraError(null);
+      // Immediately start live camera when entering receptionist check-in session
+      void startCamera(facingMode);
     } catch {
       setAuthError('Tidak dapat terhubung ke server.');
     } finally {
@@ -417,6 +622,7 @@ export const CheckinScannerModal: React.FC<CheckinScannerModalProps> = ({
           Authorization: `Bearer ${staffToken}`,
         },
         body: JSON.stringify({
+          event_id: INVITATION_DATA.eventId,
           guestName: newGuestName.trim(),
           category: newGuestCategory,
           quota: newGuestQuota,
@@ -465,7 +671,7 @@ export const CheckinScannerModal: React.FC<CheckinScannerModalProps> = ({
       onClick={onClose}
     >
       <div
-        className="relative w-full max-w-[520px] max-h-[92vh] overflow-y-auto rounded-2xl border border-[#f5ebd8]/25 bg-[#302218] p-5 sm:p-6 text-white shadow-2xl"
+        className="relative w-full max-w-[540px] max-h-[94vh] overflow-y-auto rounded-2xl border border-[#f5ebd8]/25 bg-[#302218] p-5 sm:p-6 text-white shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <button
@@ -504,8 +710,8 @@ export const CheckinScannerModal: React.FC<CheckinScannerModalProps> = ({
                 </h3>
                 <p className="text-[12px] font-light-body text-white/75 mt-0.5">
                   {needsFirstRunSetup
-                    ? 'Atur passcode awal resepsionis (min. 4 karakter) agar hanya petugas yang dapat mengonfirmasi kehadiran.'
-                    : 'Masukkan passcode resepsionis untuk memindai QR Code dan mencatat kehadiran.'}
+                    ? 'Atur passcode awal resepsionis (min. 4 karakter) untuk membuka kamera check-in.'
+                    : 'Masukkan passcode resepsionis untuk langsung membuka kamera pemindai QR Code.'}
                 </p>
               </div>
             </div>
@@ -536,10 +742,10 @@ export const CheckinScannerModal: React.FC<CheckinScannerModalProps> = ({
               className="w-full rounded-full bg-white text-[#302218] py-2.5 min-h-[44px] text-[13px] font-bold uppercase tracking-wide cursor-pointer hover:bg-[#f5ebd8] transition-colors border-0"
             >
               {authSubmitting
-                ? 'Memproses...'
+                ? 'Membuka Kamera...'
                 : needsFirstRunSetup
-                ? 'Simpan & Buka Scanner'
-                : 'Buka Scanner Check-In'}
+                ? 'Simpan & Buka Kamera Check-In'
+                : 'Masuk & Buka Kamera Check-In'}
             </button>
           </form>
         ) : (
@@ -548,7 +754,13 @@ export const CheckinScannerModal: React.FC<CheckinScannerModalProps> = ({
             <div className="mb-4 grid grid-cols-2 gap-2 rounded-xl bg-black/25 p-1">
               <button
                 type="button"
-                onClick={() => setActiveTab('scan')}
+                onClick={() => {
+                  setActiveTab('scan');
+                  if (!validation && !cameraActive) {
+                    setCameraError(null);
+                    void startCamera(facingMode);
+                  }
+                }}
                 className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-[13px] font-regular-body cursor-pointer transition-colors ${
                   activeTab === 'scan'
                     ? 'bg-white text-[#302218] font-bold'
@@ -556,7 +768,7 @@ export const CheckinScannerModal: React.FC<CheckinScannerModalProps> = ({
                 }`}
               >
                 <Camera className="h-4 w-4" aria-hidden="true" />
-                <span>Scan QR Tamu</span>
+                <span>Kamera Check-In</span>
               </button>
               <button
                 type="button"
@@ -577,90 +789,131 @@ export const CheckinScannerModal: React.FC<CheckinScannerModalProps> = ({
 
             {activeTab === 'scan' ? (
               <div className="space-y-4">
-                {/* Camera & File Scan Controls */}
-                <div className="grid grid-cols-2 gap-2.5">
-                  {cameraActive ? (
-                    <button
-                      type="button"
-                      onClick={stopCamera}
-                      className="flex items-center justify-center gap-2 rounded-xl border border-amber-200/50 bg-amber-950/50 py-2.5 px-3 text-[13px] font-bold text-amber-100 cursor-pointer"
-                    >
-                      <X className="h-4 w-4" aria-hidden="true" />
-                      <span>Hentikan Kamera</span>
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={startCamera}
-                      className="flex items-center justify-center gap-2 rounded-xl bg-white text-[#302218] py-2.5 px-3 text-[13px] font-bold cursor-pointer hover:bg-[#f5ebd8] transition-colors border-0"
-                    >
-                      <Camera className="h-4 w-4" aria-hidden="true" />
-                      <span>Pindai Kamera</span>
-                    </button>
-                  )}
+                {/* Live Camera Viewfinder (active automatically when entering session) */}
+                {!validation && (
+                  <div className="space-y-3">
+                    <div className="relative overflow-hidden rounded-2xl border border-[#f5ebd8]/30 bg-black min-h-[290px] sm:min-h-[330px] flex items-center justify-center">
+                      <video
+                        ref={videoRef}
+                        autoPlay
+                        playsInline
+                        muted
+                        className={`h-[290px] sm:h-[330px] w-full object-cover ${
+                          cameraActive ? 'block' : 'hidden'
+                        }`}
+                      />
 
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    className="flex items-center justify-center gap-2 rounded-xl border border-white/25 bg-white/10 py-2.5 px-3 text-[13px] font-regular-body text-white cursor-pointer hover:bg-white/20 transition-colors"
-                  >
-                    <Upload className="h-4 w-4" aria-hidden="true" />
-                    <span>Upload PNG QR</span>
-                  </button>
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept="image/*"
-                    onChange={handleFileDecode}
-                    className="hidden"
-                  />
-                </div>
+                      {cameraActive && (
+                        <>
+                          <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                            <div className="relative h-48 w-48 rounded-2xl border-2 border-[#f5ebd8]/90 shadow-[0_0_0_9999px_rgba(0,0,0,0.45)]" />
+                          </div>
+                          <div className="pointer-events-none absolute bottom-3 inset-x-3 flex justify-center">
+                            <span className="rounded-full bg-black/70 px-3.5 py-1.5 text-[11px] font-regular-body text-[#f5ebd8] backdrop-blur-sm">
+                              {validating
+                                ? 'Memvalidasi token QR Code...'
+                                : 'Arahkan kamera ke QR Code Kehadiran tamu'}
+                            </span>
+                          </div>
+                        </>
+                      )}
 
-                {cameraActive && (
-                  <div className="relative overflow-hidden rounded-xl border border-white/20 bg-black">
-                    <video
-                      ref={videoRef}
-                      playsInline
-                      muted
-                      className="h-[230px] w-full object-cover"
-                    />
-                    <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-                      <div className="h-40 w-40 rounded-xl border-2 border-white/85 shadow-[0_0_0_9999px_rgba(0,0,0,0.4)]" />
+                      {cameraStarting && !cameraActive && (
+                        <div className="px-6 py-10 text-center">
+                          <Camera className="mx-auto mb-2.5 h-8 w-8 text-[#f5ebd8] animate-pulse" aria-hidden="true" />
+                          <p className="text-[13px] font-regular-body text-white/90">
+                            Mengaktifkan kamera pemindai...
+                          </p>
+                        </div>
+                      )}
+
+                      {!cameraActive && !cameraStarting && (
+                        <div className="px-6 py-8 text-center max-w-[360px]">
+                          <Camera className="mx-auto mb-2.5 h-8 w-8 text-amber-200" aria-hidden="true" />
+                          <p className="text-[13px] font-bold text-white mb-1">
+                            Kamera Belum Aktif
+                          </p>
+                          <p className="text-[12px] text-amber-100/90 leading-relaxed mb-4">
+                            {cameraError || 'Tekan tombol di bawah untuk mengaktifkan kamera.'}
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => void startCamera(facingMode)}
+                            className="inline-flex items-center justify-center gap-2 rounded-full bg-white text-[#302218] px-5 py-2.5 text-[13px] font-bold cursor-pointer hover:bg-[#f5ebd8] transition-colors border-0"
+                          >
+                            <RotateCcw className="h-4 w-4" aria-hidden="true" />
+                            <span>Muat Ulang Kamera</span>
+                          </button>
+                        </div>
+                      )}
                     </div>
+
+                    {/* Camera Utility Controls */}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={handleSwitchCamera}
+                          className="inline-flex items-center gap-1.5 rounded-full border border-white/25 bg-white/10 px-3.5 py-2 text-[12px] font-regular-body text-white cursor-pointer hover:bg-white/20 transition-colors"
+                        >
+                          <SwitchCamera className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>
+                            {facingMode === 'environment' ? 'Kamera Belakang' : 'Kamera Depan'}
+                          </span>
+                        </button>
+                        {cameraActive && (
+                          <button
+                            type="button"
+                            onClick={() => void startCamera(facingMode)}
+                            className="inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-transparent px-3 py-2 text-[12px] text-white/80 cursor-pointer hover:bg-white/10 transition-colors"
+                          >
+                            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>Refresh</span>
+                          </button>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => setShowManualInput((v) => !v)}
+                        className="inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-transparent px-3 py-2 text-[12px] text-[#f5ebd8]/85 cursor-pointer hover:bg-white/10 transition-colors"
+                      >
+                        <Keyboard className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{showManualInput ? 'Tutup Input Manual' : 'Input URL Manual'}</span>
+                      </button>
+                    </div>
+
+                    {showManualInput && (
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          stopCamera();
+                          void validateScannedPayload(manualUrlInput);
+                        }}
+                        className="flex gap-2"
+                      >
+                        <label htmlFor="manual-qr-url" className="sr-only">
+                          URL hasil pindai QR
+                        </label>
+                        <input
+                          id="manual-qr-url"
+                          type="text"
+                          value={manualUrlInput}
+                          onChange={(e) => setManualUrlInput(e.target.value)}
+                          placeholder="Tempel URL QR (contoh: https://.../?to=hadi&token=...)"
+                          className="flex-1 min-w-0 rounded-lg border border-white/20 bg-white/10 px-3 py-2 text-[13px] text-white placeholder:text-white/45 focus:outline-none focus:border-white"
+                        />
+                        <button
+                          type="submit"
+                          disabled={validating || !manualUrlInput.trim()}
+                          className="rounded-lg bg-[#f5ebd8] px-3.5 py-2 text-[12px] font-bold text-[#302218] cursor-pointer hover:bg-white transition-colors shrink-0 border-0 disabled:opacity-50"
+                        >
+                          {validating ? '...' : 'Cek'}
+                        </button>
+                      </form>
+                    )}
                   </div>
                 )}
-
-                {cameraError && (
-                  <p className="text-[12px] text-amber-200">{cameraError}</p>
-                )}
-
-                {/* Paste or type scanned invitation URL */}
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    void validateScannedPayload(manualUrlInput);
-                  }}
-                  className="flex gap-2"
-                >
-                  <label htmlFor="manual-qr-url" className="sr-only">
-                    URL hasil pindai QR
-                  </label>
-                  <input
-                    id="manual-qr-url"
-                    type="text"
-                    value={manualUrlInput}
-                    onChange={(e) => setManualUrlInput(e.target.value)}
-                    placeholder="Tempel URL QR (contoh: https://.../?to=hadi&token=...)"
-                    className="flex-1 min-w-0 rounded-lg border border-white/20 bg-white/10 px-3 py-2 text-[13px] text-white placeholder:text-white/45 focus:outline-none focus:border-white"
-                  />
-                  <button
-                    type="submit"
-                    disabled={validating || !manualUrlInput.trim()}
-                    className="rounded-lg bg-[#f5ebd8] px-3.5 py-2 text-[12px] font-bold text-[#302218] cursor-pointer hover:bg-white transition-colors shrink-0 border-0 disabled:opacity-50"
-                  >
-                    {validating ? '...' : 'Cek'}
-                  </button>
-                </form>
 
                 {/* Validation Result Card */}
                 {validation && (
@@ -744,16 +997,35 @@ export const CheckinScannerModal: React.FC<CheckinScannerModalProps> = ({
                             <strong>{validation.guest.checkedInAt}</strong>.
                           </div>
                         )}
+
+                        <button
+                          type="button"
+                          onClick={handleScanNextGuest}
+                          className="w-full inline-flex items-center justify-center gap-2 rounded-full border border-white/30 bg-white/10 text-white py-2.5 min-h-[42px] text-[12px] font-bold uppercase tracking-wide cursor-pointer hover:bg-white/20 transition-colors"
+                        >
+                          <Camera className="h-4 w-4" aria-hidden="true" />
+                          <span>Scan Tamu Berikutnya</span>
+                        </button>
                       </div>
                     ) : (
-                      <div className="flex items-start gap-2.5">
-                        <ShieldAlert className="h-5 w-5 text-red-300 shrink-0 mt-0.5" aria-hidden="true" />
-                        <div>
-                          <p className="text-[13px] font-bold text-red-100">Validasi QR Gagal</p>
-                          <p className="text-[12px] text-red-200/90 mt-0.5">
-                            {validation.error || 'Token tidak valid atau sudah diubah.'}
-                          </p>
+                      <div className="space-y-3">
+                        <div className="flex items-start gap-2.5">
+                          <ShieldAlert className="h-5 w-5 text-red-300 shrink-0 mt-0.5" aria-hidden="true" />
+                          <div>
+                            <p className="text-[13px] font-bold text-red-100">Validasi QR Gagal</p>
+                            <p className="text-[12px] text-red-200/90 mt-0.5">
+                              {validation.error || 'Token tidak valid atau sudah diubah.'}
+                            </p>
+                          </div>
                         </div>
+                        <button
+                          type="button"
+                          onClick={handleScanNextGuest}
+                          className="w-full inline-flex items-center justify-center gap-2 rounded-full bg-white text-[#302218] py-2.5 min-h-[42px] text-[12px] font-bold uppercase tracking-wide cursor-pointer hover:bg-[#f5ebd8] transition-colors border-0"
+                        >
+                          <Camera className="h-4 w-4" aria-hidden="true" />
+                          <span>Scan Ulang dengan Kamera</span>
+                        </button>
                       </div>
                     )}
                   </div>
@@ -874,6 +1146,7 @@ export const CheckinScannerModal: React.FC<CheckinScannerModalProps> = ({
                             onClick={() => {
                               setActiveTab('scan');
                               setManualUrlInput(shareUrl);
+                              stopCamera();
                               void validateScannedPayload(shareUrl);
                             }}
                             className="rounded-full border border-white/25 bg-transparent px-2.5 py-1.5 text-[11px] text-white cursor-pointer hover:bg-white/15"

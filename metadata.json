@@ -1,6 +1,6 @@
 {
   "name": "Dreamy Javanese — Digital Wedding Invitation",
   "description": "Digital wedding invitation inspired by Dreamy Javanese aesthetics with interactive RSVP, live countdown, love story, gallery, digital gift envelope, and guest wishes.",
-  "requestFramePermissions": [],
+  "requestFramePermissions": ["camera"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
