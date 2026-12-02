@@ -18,12 +18,30 @@ var COL_STATUS = 7;     // G: status_kehadiran (BELUM_HADIR | HADIR)
 var COL_CHECKIN_AT = 8; // H: waktu_checkin
 var COL_NOTE = 9;       // I: keterangan_petugas
 
-function getBaseUrl_() {
+function getBaseUrl_(candidateUrl) {
+  var cleanCandidate = String(candidateUrl || '').trim();
+  if (/^https?:\/\//i.test(cleanCandidate)) {
+    return cleanCandidate.replace(/\/+$/, '') + '/';
+  }
   var props = PropertiesService.getScriptProperties();
+  var active = props.getProperty('ACTIVE_BASE_URL');
+  if (active && /^https?:\/\//i.test(active.trim())) {
+    return active.trim().replace(/\/+$/, '') + '/';
+  }
   var configured = props.getProperty('INVITATION_BASE_URL');
   return configured && configured.trim()
     ? configured.trim().replace(/\/+$/, '') + '/'
     : 'https://vowsss.com/';
+}
+
+function saveActiveBaseUrl_(candidateUrl) {
+  var clean = String(candidateUrl || '').trim();
+  if (/^https?:\/\//i.test(clean)) {
+    PropertiesService.getScriptProperties().setProperty(
+      'ACTIVE_BASE_URL',
+      clean.replace(/\/+$/, '') + '/'
+    );
+  }
 }
 
 function generateSecureToken_() {
@@ -35,11 +53,26 @@ function generateSecureToken_() {
   return token;
 }
 
-function setupGuestSheet() {
+function getTargetSpreadsheet_() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (ss) return ss;
+  var customId = PropertiesService.getScriptProperties().getProperty('SPREADSHEET_ID');
+  if (customId && customId.trim()) {
+    return SpreadsheetApp.openById(customId.trim());
+  }
+  return null;
+}
+
+function ensureGuestSheet_(ss) {
   var sheet = ss.getSheetByName(SHEET_NAME);
   if (!sheet) {
-    sheet = ss.insertSheet(SHEET_NAME);
+    var defaultSheet = ss.getSheetByName('Sheet1');
+    if (defaultSheet && defaultSheet.getLastRow() === 0) {
+      defaultSheet.setName(SHEET_NAME);
+      sheet = defaultSheet;
+    } else {
+      sheet = ss.insertSheet(SHEET_NAME);
+    }
   }
 
   var headers = [
@@ -54,8 +87,18 @@ function setupGuestSheet() {
     'keterangan_petugas'
   ];
 
-  sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
-  sheet.setFrozenRows(1);
+  if (sheet.getLastRow() === 0) {
+    sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+    sheet.setFrozenRows(1);
+    SpreadsheetApp.flush();
+  }
+
+  return sheet;
+}
+
+function setupGuestSheet() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ensureGuestSheet_(ss);
 
   if (sheet.getLastRow() < 2) {
     var baseUrl = getBaseUrl_();
@@ -72,7 +115,7 @@ function setupGuestSheet() {
         '&token=' +
         encodeURIComponent(sampleGuests[i][2]);
     }
-    sheet.getRange(2, 1, sampleGuests.length, headers.length).setValues(sampleGuests);
+    sheet.getRange(2, 1, sampleGuests.length, 9).setValues(sampleGuests);
   }
 }
 
@@ -173,6 +216,24 @@ function findGuestByToken_(sheet, token, eventId) {
   return null;
 }
 
+function doGet() {
+  var ss = getTargetSpreadsheet_();
+  if (!ss) {
+    return jsonResponse_({
+      ok: false,
+      error: 'Apps Script tidak terikat ke Google Sheet. Buka dari menu Extensions > Apps Script di dalam Google Sheet.'
+    });
+  }
+  var sheet = ensureGuestSheet_(ss);
+  var rowCount = Math.max(0, sheet.getLastRow() - 1);
+  return jsonResponse_({
+    ok: true,
+    service: 'Vowsss Digital QR Check-In Apps Script',
+    sheetName: SHEET_NAME,
+    totalRows: rowCount
+  });
+}
+
 function doPost(e) {
   var lock = LockService.getScriptLock();
   lock.waitLock(10000);
@@ -185,26 +246,68 @@ function doPost(e) {
 
     var action = String(body.action || 'lookupGuest');
     var eventId = String(body.event_id || 'EVENT001').trim();
-    var ss = SpreadsheetApp.getActiveSpreadsheet();
-    var sheet = ss.getSheetByName(SHEET_NAME);
-    if (!sheet) {
-      return jsonResponse_({ ok: false, error: 'Sheet DaftarTamu belum dibuat.' });
+    if (body.baseUrl) {
+      saveActiveBaseUrl_(body.baseUrl);
+    }
+    var activeBaseUrl = getBaseUrl_(body.baseUrl);
+    var ss = getTargetSpreadsheet_();
+    if (!ss) {
+      return jsonResponse_({
+        ok: false,
+        error: 'Apps Script belum terhubung ke Google Sheet. Buka Google Sheet Anda lalu masuk melalui Extensions > Apps Script (atau isi Script Property SPREADSHEET_ID).'
+      });
+    }
+    var sheet = ensureGuestSheet_(ss);
+
+    if (action === 'syncLinks') {
+      var syncLastRow = sheet.getLastRow();
+      var updated = 0;
+      if (syncLastRow >= 2) {
+        var syncRange = sheet.getRange(2, 1, syncLastRow - 1, 9);
+        var syncRows = syncRange.getValues();
+        for (var s = 0; s < syncRows.length; s++) {
+          var rowName = String(syncRows[s][COL_NAME - 1] || '').trim();
+          var rowToken = String(syncRows[s][COL_TOKEN - 1] || '').trim();
+          if (!rowName || !rowToken) continue;
+          var rEv = String(syncRows[s][COL_EVENT_ID - 1] || 'EVENT001').trim();
+          if (eventId && rEv && rEv !== eventId) continue;
+          syncRows[s][COL_LINK - 1] =
+            activeBaseUrl +
+            '?to=' +
+            encodeURIComponent(rowName) +
+            '&token=' +
+            encodeURIComponent(rowToken);
+          updated++;
+        }
+        if (updated > 0) {
+          syncRange.setValues(syncRows);
+          SpreadsheetApp.flush();
+        }
+      }
+      return jsonResponse_({ ok: true, updated: updated, baseUrl: activeBaseUrl });
     }
 
-    if (action === 'list') {
+    if (action === 'list' || action === 'listGuests') {
       var lastRow = sheet.getLastRow();
       var guests = [];
       if (lastRow >= 2) {
         var data = sheet.getRange(2, 1, lastRow - 1, 9).getValues();
         for (var i = 0; i < data.length; i++) {
-          if (!data[i][COL_NAME - 1]) continue;
+          var gName = String(data[i][COL_NAME - 1] || '').trim();
+          var gToken = String(data[i][COL_TOKEN - 1] || '').trim();
+          if (!gName) continue;
           var rEvent = String(data[i][COL_EVENT_ID - 1] || 'EVENT001').trim();
           if (eventId && rEvent && rEvent !== eventId) continue;
           guests.push({
             event_id: rEvent,
-            guestName: String(data[i][COL_NAME - 1] || ''),
-            token: String(data[i][COL_TOKEN - 1] || ''),
-            invitationUrl: String(data[i][COL_LINK - 1] || ''),
+            guestName: gName,
+            token: gToken,
+            invitationUrl:
+              activeBaseUrl +
+              '?to=' +
+              encodeURIComponent(gName) +
+              '&token=' +
+              encodeURIComponent(gToken),
             category: String(data[i][COL_CATEGORY - 1] || 'Tamu Undangan'),
             quota: Number(data[i][COL_QUOTA - 1] || 1),
             status: String(data[i][COL_STATUS - 1] || 'BELUM_HADIR').toUpperCase(),
@@ -216,21 +319,26 @@ function doPost(e) {
       return jsonResponse_({ ok: true, guests: guests });
     }
 
-    if (action === 'create') {
-      var newName = String(body.guestName || '').trim();
+    if (action === 'create' || action === 'addGuest') {
+      var newName = String(body.guestName || body.nama_tamu || '').trim();
       if (!newName) {
         return jsonResponse_({ ok: false, error: 'Nama tamu wajib diisi.' });
       }
       var newToken = String(body.token || '').trim() || generateSecureToken_();
-      var newCategory = String(body.category || 'Tamu Undangan').trim();
-      var newQuota = Math.max(1, Number(body.quota || 1));
-      var baseUrl = String(body.baseUrl || '').trim() || getBaseUrl_();
+      var existingGuest = findGuestByToken_(sheet, newToken, eventId);
+      if (existingGuest) {
+        return jsonResponse_({ ok: false, error: 'Token "' + newToken + '" sudah ada di Google Sheet.' });
+      }
+      var newCategory = String(body.category || body.kategori || 'Tamu Undangan').trim();
+      var newQuota = Math.max(1, Number(body.quota || body.kuota_tamu || 1));
+      var baseUrl = getBaseUrl_(body.baseUrl);
       var newLink =
-        baseUrl.replace(/\/+$/, '') +
-        '/?to=' +
-        encodeURIComponent(newName) +
-        '&token=' +
-        encodeURIComponent(newToken);
+        String(body.invitationUrl || '').trim() ||
+        baseUrl +
+          '?to=' +
+          encodeURIComponent(newName) +
+          '&token=' +
+          encodeURIComponent(newToken);
 
       sheet.appendRow([
         eventId,
@@ -243,6 +351,7 @@ function doPost(e) {
         '',
         ''
       ]);
+      SpreadsheetApp.flush();
       return jsonResponse_({
         ok: true,
         guest: {
@@ -257,6 +366,20 @@ function doPost(e) {
           note: ''
         }
       });
+    }
+
+    if (action === 'delete') {
+      var targetToken = String(body.token || '').trim();
+      if (!targetToken) {
+        return jsonResponse_({ ok: false, error: 'Token tamu wajib disertakan.' });
+      }
+      var targetGuest = findGuestByToken_(sheet, targetToken, eventId);
+      if (!targetGuest) {
+        return jsonResponse_({ ok: false, error: 'Token tamu tidak ditemukan.' });
+      }
+      sheet.deleteRow(targetGuest.rowIndex);
+      SpreadsheetApp.flush();
+      return jsonResponse_({ ok: true, token: targetToken });
     }
 
     var token = String(body.token || '').trim();

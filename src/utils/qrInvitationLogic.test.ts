@@ -16,12 +16,25 @@ test('parseInvitationParams extracts guest name and token safely', () => {
   assert.equal(parsed.openCheckin, false);
 });
 
-test('parseInvitationParams strips unsafe control chars and rejects invalid tokens', () => {
-  const parsed = parseInvitationParams('?to=Hadi<script>&token=bad token!&checkin=1');
-  assert.equal(parsed.to, 'Hadiscript');
-  assert.equal(parsed.token, '');
-  assert.equal(parsed.hasToken, false);
-  assert.equal(parsed.openCheckin, true);
+test('parseInvitationParams strips unsafe control chars and blocks check-in mode on personal guest URLs', () => {
+  const withGuestAndCheckin = parseInvitationParams('?to=Hadi<script>&token=bad token!&checkin=1');
+  assert.equal(withGuestAndCheckin.to, 'Hadiscript');
+  assert.equal(withGuestAndCheckin.token, '');
+  assert.equal(withGuestAndCheckin.hasToken, false);
+  assert.equal(withGuestAndCheckin.hasPersonalGuest, true);
+  assert.equal(withGuestAndCheckin.openCheckin, false);
+
+  const byQueryOnly = parseInvitationParams('?checkin=1');
+  assert.equal(byQueryOnly.hasPersonalGuest, false);
+  assert.equal(byQueryOnly.openCheckin, true);
+
+  const byPath = parseInvitationParams('', '/checkin');
+  assert.equal(byPath.hasPersonalGuest, false);
+  assert.equal(byPath.openCheckin, true);
+
+  const byPathWithGuest = parseInvitationParams('?to=hadi', '/checkin');
+  assert.equal(byPathWithGuest.hasPersonalGuest, true);
+  assert.equal(byPathWithGuest.openCheckin, false);
 });
 
 test('buildCanonicalInvitationUrl builds full personalized URL with token', () => {

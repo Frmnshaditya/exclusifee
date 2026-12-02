@@ -32,7 +32,7 @@ export function sanitizeToken(raw: string | null | undefined): string {
   return VALID_TOKEN_RE.test(cleaned) ? cleaned : '';
 }
 
-export function parseInvitationParams(search: string): ParsedInvitationParams {
+export function parseInvitationParams(search: string, pathname = ''): ParsedInvitationParams {
   const params = new URLSearchParams(search.startsWith('?') ? search : `?${search}`);
   const to = sanitizeGuestName(params.get('to'));
   const rawToken = (params.get('token') || '').trim();
@@ -40,6 +40,7 @@ export function parseInvitationParams(search: string): ParsedInvitationParams {
   const rawEventId = (params.get('event_id') || params.get('eventId') || '').trim();
   const eventId = VALID_TOKEN_RE.test(rawEventId) ? rawEventId : '';
   const checkinParam = (params.get('checkin') || params.get('mode') || '').trim().toLowerCase();
+  const normalizedPath = pathname.replace(/\/+$/, '').toLowerCase();
 
   return {
     to,
@@ -47,7 +48,12 @@ export function parseInvitationParams(search: string): ParsedInvitationParams {
     eventId,
     hasPersonalGuest: to.length > 0,
     hasToken: token.length > 0,
-    openCheckin: checkinParam === '1' || checkinParam === 'true' || checkinParam === 'checkin',
+    openCheckin:
+      to.length === 0 &&
+      (normalizedPath === '/checkin' ||
+        checkinParam === '1' ||
+        checkinParam === 'true' ||
+        checkinParam === 'checkin'),
   };
 }
 

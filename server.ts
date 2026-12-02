@@ -42,6 +42,8 @@ interface GuestRecord {
   status: 'BELUM_HADIR' | 'HADIR';
   checkedInAt: string;
   note: string;
+  invitationUrl?: string;
+  syncedToSheet?: boolean;
 }
 
 interface CheckinStoreData {
@@ -244,7 +246,18 @@ async function callAppsScript(payload: Record<string, unknown>): Promise<Record<
   if (!response.ok) {
     throw new Error(`Google Apps Script merespons status ${response.status}.`);
   }
-  return (await response.json()) as Record<string, unknown>;
+  const rawText = await response.text();
+  const trimmed = rawText.trim();
+  if (trimmed.startsWith('<')) {
+    throw new Error(
+      'Google Apps Script mengembalikan halaman HTML/login. Pastikan Web App di-deploy dengan akses "Who has access: Anyone" dan New Version.'
+    );
+  }
+  try {
+    return JSON.parse(trimmed) as Record<string, unknown>;
+  } catch {
+    throw new Error('Respons Google Apps Script bukan format JSON yang valid.');
+  }
 }
 
 /**
@@ -331,6 +344,162 @@ function normalizeAppsScriptResponse(
   };
 }
 
+function isAppsScriptSuccess(raw: Record<string, unknown>): boolean {
+  const statusStr = String(raw.status || '').trim().toLowerCase();
+  return (
+    raw.ok === true ||
+    raw.success === true ||
+    statusStr === 'success' ||
+    statusStr === 'ok'
+  );
+}
+
+function buildInvitationUrl(originHint: string, guestName: string, token: string): string {
+  const base = originHint.replace(/\/+$/, '');
+  return `${base}/?to=${encodeURIComponent(guestName)}&token=${encodeURIComponent(token)}`;
+}
+
+function isValidHttpOrigin(candidate: string): string | null {
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+function resolveActiveOrigin(req: Request, candidateBaseUrl?: unknown): string {
+  const fromCandidate = isValidHttpOrigin(String(candidateBaseUrl || '').trim());
+  if (fromCandidate) return fromCandidate;
+
+  const fromOriginHeader = isValidHttpOrigin(String(req.headers.origin || '').trim());
+  if (fromOriginHeader) return fromOriginHeader;
+
+  const forwardedHost = String(req.headers['x-forwarded-host'] || '')
+    .split(',')[0]
+    .trim();
+  const host = forwardedHost || String(req.get('host') || '').trim();
+  if (host) {
+    const forwardedProto = String(req.headers['x-forwarded-proto'] || '')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    const proto =
+      forwardedProto === 'http' || forwardedProto === 'https'
+        ? forwardedProto
+        : host.endsWith('.run.app')
+        ? 'https'
+        : req.protocol || 'http';
+    const fromHost = isValidHttpOrigin(`${proto}://${host}`);
+    if (fromHost) return fromHost;
+  }
+
+  const envAppUrl = (process.env.APP_URL || '').trim();
+  if (envAppUrl && envAppUrl !== 'MY_APP_URL') {
+    const fromEnv = isValidHttpOrigin(envAppUrl);
+    if (fromEnv) return fromEnv;
+  }
+
+  return `http://localhost:${PORT}`;
+}
+
+function normalizeGuestListItem(
+  rawItem: Record<string, unknown>,
+  fallbackEventId: string,
+  originHint: string
+): GuestRecord | null {
+  const guestName = sanitizePlainText(
+    rawItem.guestName ??
+      rawItem.nama_tamu ??
+      rawItem.nama ??
+      rawItem.name ??
+      rawItem.guest_name,
+    100
+  );
+  const token = String(
+    rawItem.token ?? rawItem.kode_token ?? rawItem.qr_token ?? ''
+  ).trim();
+  if (!guestName || !token || !VALID_TOKEN_RE.test(token)) {
+    return null;
+  }
+
+  const checkedInAt = sanitizePlainText(
+    rawItem.checkedInAt ??
+      rawItem.checked_in_at ??
+      rawItem.waktu_checkin ??
+      rawItem.checkin_time ??
+      '',
+    80
+  );
+  const rawStatus = String(
+    rawItem.status ??
+      rawItem.status_kehadiran ??
+      rawItem.attendance_status ??
+      ''
+  )
+    .trim()
+    .toUpperCase();
+  const isCheckedIn =
+    rawItem.checked_in === true ||
+    rawItem.alreadyCheckedIn === true ||
+    rawStatus === 'HADIR' ||
+    rawStatus === 'CHECKED_IN' ||
+    Boolean(checkedInAt);
+
+  const safeUrl = buildInvitationUrl(originHint, guestName, token);
+
+  return {
+    event_id:
+      sanitizePlainText(rawItem.event_id ?? rawItem.eventId ?? fallbackEventId, 64) ||
+      fallbackEventId,
+    guestName,
+    token,
+    category:
+      sanitizePlainText(rawItem.category ?? rawItem.kategori ?? 'Tamu Undangan', 50) ||
+      'Tamu Undangan',
+    quota: Math.min(
+      20,
+      Math.max(1, Number(rawItem.quota ?? rawItem.kuota ?? rawItem.kuota_tamu ?? 1) || 1)
+    ),
+    status: isCheckedIn ? 'HADIR' : 'BELUM_HADIR',
+    checkedInAt,
+    note: sanitizePlainText(
+      rawItem.note ?? rawItem.keterangan ?? rawItem.keterangan_petugas ?? '',
+      180
+    ),
+    invitationUrl: safeUrl,
+    syncedToSheet: true,
+  };
+}
+
+function extractGuestArray(raw: Record<string, unknown>): Record<string, unknown>[] | null {
+  const candidates = [raw.guests, raw.data, raw.rows, raw.items];
+  for (const cand of candidates) {
+    if (Array.isArray(cand)) {
+      return cand.filter(
+        (item): item is Record<string, unknown> => Boolean(item && typeof item === 'object')
+      );
+    }
+  }
+  return null;
+}
+
+function syncGuestToLocalStore(record: GuestRecord): void {
+  const store = ensureStore();
+  const idx = store.guests.findIndex(
+    (g) => g.token === record.token && (!g.event_id || g.event_id === record.event_id)
+  );
+  if (idx === -1) {
+    store.guests.unshift(record);
+  } else {
+    store.guests[idx] = { ...store.guests[idx], ...record };
+  }
+  saveStore(store);
+}
+
 function generateCryptoToken(): string {
   const randomPart = crypto.randomBytes(4).toString('hex').toUpperCase();
   return `VWS-${randomPart}`;
@@ -338,6 +507,7 @@ function generateCryptoToken(): string {
 
 async function startServer() {
   const app = express();
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '64kb' }));
 
   const requireStaffAuth = (req: StaffRequest, res: Response, next: NextFunction): void => {
@@ -383,16 +553,44 @@ async function startServer() {
           event_id: eventId,
         });
         const norm = normalizeAppsScriptResponse(raw, token, eventId);
-        const nameMatches =
-          norm.guest && to
+        if (norm.valid && norm.guest) {
+          const nameMatches = to
             ? normalizeName(norm.guest.guestName) === normalizeName(to)
-            : Boolean(norm.guest);
+            : true;
+          res.json({
+            ok: true,
+            hasToken: true,
+            isTokenVerified: Boolean(nameMatches),
+            alreadyCheckedIn: Boolean(nameMatches && norm.alreadyCheckedIn),
+            checkedInAt: nameMatches ? norm.checkedInAt : '',
+          });
+          return;
+        }
+        // Fallback for local-only guests created via Daftar Tamu when Apps Script lacks "create"
+        const store = ensureStore();
+        const localUnsynced = store.guests.find(
+          (g) =>
+            g.syncedToSheet === false &&
+            g.token === token &&
+            (!g.event_id || g.event_id === eventId)
+        );
+        if (localUnsynced) {
+          const localMatch = !to || normalizeName(localUnsynced.guestName) === normalizeName(to);
+          res.json({
+            ok: true,
+            hasToken: true,
+            isTokenVerified: localMatch,
+            alreadyCheckedIn: Boolean(localMatch && localUnsynced.status === 'HADIR'),
+            checkedInAt: localMatch ? localUnsynced.checkedInAt : '',
+          });
+          return;
+        }
         res.json({
           ok: true,
           hasToken: true,
-          isTokenVerified: Boolean(norm.valid && nameMatches),
-          alreadyCheckedIn: Boolean(norm.valid && nameMatches && norm.alreadyCheckedIn),
-          checkedInAt: norm.valid && nameMatches ? norm.checkedInAt : '',
+          isTokenVerified: false,
+          alreadyCheckedIn: false,
+          checkedInAt: '',
         });
         return;
       } catch {
@@ -522,46 +720,126 @@ async function startServer() {
     res.json({ ok: true, accessToken: signStaffSessionToken(passcode) });
   });
 
-  // Protected: List guests (Google Sheets or local store)
+  const getEffectivePasscode = (req: StaffRequest): string => {
+    const sessionPasscode = req.staffJti
+      ? staffSessionPasscodes.get(req.staffJti)?.passcode || ''
+      : '';
+    return (
+      (process.env.CHECKIN_STAFF_PASSCODE || '').trim() ||
+      sessionPasscode ||
+      String(req.body?.passcode || '').trim()
+    );
+  };
+
+  // Protected: Serve reference Google Apps Script template so staff can copy-paste 1 click
+  app.get('/api/checkin/apps-script-code', requireStaffAuth, (_req: StaffRequest, res: Response) => {
+    const codePath = path.join(__dirname, 'google-apps-script', 'Code.gs');
+    if (!fs.existsSync(codePath)) {
+      res.status(404).json({ ok: false, error: 'Template Code.gs tidak ditemukan.' });
+      return;
+    }
+    const code = fs.readFileSync(codePath, 'utf8');
+    res.json({ ok: true, code });
+  });
+
+  // Protected: List guests (Google Sheets or local store with automatic field normalization)
   app.get('/api/checkin/guests', requireStaffAuth, async (req: StaffRequest, res: Response) => {
-    const originHint = `${req.protocol}://${req.get('host') || 'localhost:3000'}`;
+    const originHint = resolveActiveOrigin(req, req.query.base_url);
     const eventId =
       sanitizePlainText(req.query.event_id || DEFAULT_EVENT_ID, 64) || DEFAULT_EVENT_ID;
     const scriptUrl = getValidatedAppsScriptUrl();
+    const store = ensureStore();
+    const passcode = getEffectivePasscode(req);
 
     if (scriptUrl) {
+      let appsScriptError = '';
       try {
-        const result = await callAppsScript({
+        let result = await callAppsScript({
           action: 'list',
           event_id: eventId,
+          baseUrl: originHint,
+          ...(passcode ? { passcode } : {}),
         });
-        res.json({
-          ok: true,
-          source: 'google_sheets',
-          guests: Array.isArray(result.guests) ? result.guests : [],
-        });
-        return;
+        let rawList = extractGuestArray(result);
+
+        if (!isAppsScriptSuccess(result) && rawList === null) {
+          const firstErr = String(result.error || result.message || '').trim();
+          result = await callAppsScript({
+            action: 'listGuests',
+            event_id: eventId,
+            baseUrl: originHint,
+            ...(passcode ? { passcode } : {}),
+          });
+          rawList = extractGuestArray(result);
+          if (!isAppsScriptSuccess(result) && rawList === null) {
+            appsScriptError =
+              firstErr || String(result.error || result.message || '').trim();
+          }
+        }
+
+        if (isAppsScriptSuccess(result) || rawList !== null) {
+          const normalizedSheetGuests = (rawList || [])
+            .map((item) => normalizeGuestListItem(item, eventId, originHint))
+            .filter((item): item is GuestRecord => Boolean(item));
+
+          const sheetTokens = new Set(normalizedSheetGuests.map((g) => g.token));
+          const unsyncedLocal = store.guests
+            .filter(
+              (g) =>
+                g.syncedToSheet === false &&
+                (!g.event_id || g.event_id === eventId) &&
+                !sheetTokens.has(g.token)
+            )
+            .map((g) => ({
+              ...g,
+              invitationUrl: buildInvitationUrl(originHint, g.guestName, g.token),
+            }));
+
+          res.json({
+            ok: true,
+            source: 'google_sheets',
+            sheetCount: normalizedSheetGuests.length,
+            guests: [...unsyncedLocal, ...normalizedSheetGuests],
+          });
+          return;
+        }
       } catch (err) {
-        res.status(502).json({
-          ok: false,
-          error: err instanceof Error ? err.message : 'Gagal membaca Google Sheets.',
-        });
-        return;
+        appsScriptError =
+          err instanceof Error
+            ? err.message
+            : 'Gagal menghubungi Google Apps Script.';
       }
+
+      res.json({
+        ok: true,
+        source: 'local_sheet_mirror',
+        appsScriptListUnsupported: true,
+        appsScriptError:
+          appsScriptError ||
+          'Google Apps Script belum mengembalikan daftar tamu (action "list").',
+        guests: store.guests
+          .filter((g) => !g.event_id || g.event_id === eventId)
+          .map((g) => ({
+            ...g,
+            invitationUrl: buildInvitationUrl(originHint, g.guestName, g.token),
+          })),
+      });
+      return;
     }
 
-    const store = ensureStore();
     res.json({
       ok: true,
       source: 'local_sheet_mirror',
-      guests: store.guests.map((g) => ({
-        ...g,
-        invitationUrl: `${originHint}/?to=${encodeURIComponent(g.guestName)}&token=${encodeURIComponent(g.token)}`,
-      })),
+      guests: store.guests
+        .filter((g) => !g.event_id || g.event_id === eventId)
+        .map((g) => ({
+          ...g,
+          invitationUrl: buildInvitationUrl(originHint, g.guestName, g.token),
+        })),
     });
   });
 
-  // Protected: Create guest with cryptographic unique token
+  // Protected: Create guest with cryptographic unique token (or validated custom token)
   app.post('/api/checkin/guests', requireStaffAuth, async (req: StaffRequest, res: Response) => {
     const guestName = sanitizePlainText(req.body?.guestName, 100);
     const category = sanitizePlainText(req.body?.category || 'Tamu Undangan', 50) || 'Tamu Undangan';
@@ -569,41 +847,113 @@ async function startServer() {
     const eventId =
       sanitizePlainText(req.body?.event_id || DEFAULT_EVENT_ID, 64) || DEFAULT_EVENT_ID;
     const baseUrl = sanitizePlainText(req.body?.baseUrl, 240);
+    const rawCustomToken = String(req.body?.customToken || '').trim();
 
     if (!guestName) {
       res.status(400).json({ ok: false, error: 'Nama tamu wajib diisi.' });
       return;
     }
 
-    const token = generateCryptoToken();
+    if (rawCustomToken && !VALID_TOKEN_RE.test(rawCustomToken)) {
+      res.status(400).json({
+        ok: false,
+        error: 'Token kustom hanya boleh berisi huruf, angka, "-" atau "_" (4–128 karakter).',
+      });
+      return;
+    }
+
+    const token = rawCustomToken || generateCryptoToken();
+    const safeOrigin = resolveActiveOrigin(req, baseUrl);
+    const invitationUrl = buildInvitationUrl(safeOrigin, guestName, token);
+
+    const store = ensureStore();
+    if (store.guests.some((g) => g.token === token && (!g.event_id || g.event_id === eventId))) {
+      res.status(409).json({
+        ok: false,
+        error: `Token "${token}" sudah terdaftar untuk tamu lain.`,
+      });
+      return;
+    }
+
     const scriptUrl = getValidatedAppsScriptUrl();
+    const passcode = getEffectivePasscode(req);
     if (scriptUrl) {
+      let createErr = '';
       try {
         const result = await callAppsScript({
           action: 'create',
           event_id: eventId,
           guestName,
+          nama_tamu: guestName,
           category,
+          kategori: category,
           quota,
+          kuota_tamu: quota,
           token,
-          baseUrl,
+          baseUrl: safeOrigin,
+          invitationUrl,
+          ...(passcode ? { passcode } : {}),
         });
-        res.json(result);
-        return;
-      } catch (err) {
-        res.status(502).json({
-          ok: false,
-          error: err instanceof Error ? err.message : 'Gagal menyimpan tamu ke Google Sheets.',
-        });
-        return;
-      }
-    }
 
-    const store = ensureStore();
-    const safeOrigin =
-      baseUrl && (baseUrl.startsWith('http://') || baseUrl.startsWith('https://'))
-        ? baseUrl.replace(/\/+$/, '')
-        : `${req.protocol}://${req.get('host') || 'localhost:3000'}`;
+        if (isAppsScriptSuccess(result)) {
+          const rawCreated =
+            (result.guest as Record<string, unknown> | undefined) ||
+            (result.data as Record<string, unknown> | undefined);
+          const createdGuest: GuestRecord =
+            (rawCreated && normalizeGuestListItem(rawCreated, eventId, safeOrigin)) || {
+              event_id: eventId,
+              guestName,
+              token,
+              category,
+              quota,
+              status: 'BELUM_HADIR',
+              checkedInAt: '',
+              note: '',
+              invitationUrl,
+              syncedToSheet: true,
+            };
+
+          syncGuestToLocalStore(createdGuest);
+          res.json({
+            ok: true,
+            source: 'google_sheets',
+            syncedToSheet: true,
+            guest: createdGuest,
+          });
+          return;
+        }
+        createErr = String(result.error || result.message || '').trim();
+      } catch (err) {
+        createErr = err instanceof Error ? err.message : '';
+      }
+
+      const localGuest: GuestRecord = {
+        event_id: eventId,
+        guestName,
+        token,
+        category,
+        quota,
+        status: 'BELUM_HADIR',
+        checkedInAt: '',
+        note: '',
+        invitationUrl,
+        syncedToSheet: false,
+      };
+      store.guests.unshift(localGuest);
+      saveStore(store);
+
+      res.json({
+        ok: true,
+        source: 'local_sheet_mirror',
+        syncedToSheet: false,
+        appsScriptError: createErr || undefined,
+        notice: createErr
+          ? `Tamu tersimpan di aplikasi lokal, namun belum masuk Google Sheets: ${createErr}`
+          : 'Tamu & token tersimpan di aplikasi lokal. Perbarui & Deploy New Version Google Apps Script (action "create") agar otomatis masuk ke Spreadsheet.',
+        guest: localGuest,
+      });
+      return;
+    }
 
     const newGuest: GuestRecord = {
       event_id: eventId,
@@ -614,17 +964,155 @@ async function startServer() {
       status: 'BELUM_HADIR',
       checkedInAt: '',
       note: '',
+      invitationUrl,
+      syncedToSheet: true,
     };
     store.guests.unshift(newGuest);
     saveStore(store);
 
     res.json({
       ok: true,
-      guest: {
-        ...newGuest,
-        invitationUrl: `${safeOrigin}/?to=${encodeURIComponent(guestName)}&token=${encodeURIComponent(token)}`,
-      },
+      source: 'local_sheet_mirror',
+      syncedToSheet: true,
+      guest: newGuest,
     });
+  });
+
+  // Protected: Push unsynced local guests into Google Sheets when Apps Script is ready
+  app.post('/api/checkin/guests/sync', requireStaffAuth, async (req: StaffRequest, res: Response) => {
+    const scriptUrl = getValidatedAppsScriptUrl();
+    if (!scriptUrl) {
+      res.status(400).json({
+        ok: false,
+        error: 'Google Apps Script URL belum dikonfigurasi.',
+      });
+      return;
+    }
+
+    const eventId =
+      sanitizePlainText(req.body?.event_id || DEFAULT_EVENT_ID, 64) || DEFAULT_EVENT_ID;
+    const originHint = resolveActiveOrigin(req, req.body?.baseUrl);
+    const store = ensureStore();
+    const passcode = getEffectivePasscode(req);
+
+    try {
+      await callAppsScript({
+        action: 'syncLinks',
+        event_id: eventId,
+        baseUrl: originHint,
+        ...(passcode ? { passcode } : {}),
+      });
+    } catch {
+      // Optional link update for existing Sheet rows
+    }
+
+    let existingSheetTokens = new Set<string>();
+    try {
+      const listRes = await callAppsScript({
+        action: 'list',
+        event_id: eventId,
+        baseUrl: originHint,
+        ...(passcode ? { passcode } : {}),
+      });
+      const rawArr = extractGuestArray(listRes);
+      if (rawArr) {
+        existingSheetTokens = new Set(
+          rawArr
+            .map((item) => normalizeGuestListItem(item, eventId, originHint))
+            .filter((item): item is GuestRecord => Boolean(item))
+            .map((g) => g.token)
+        );
+      }
+    } catch {
+      // Proceed to attempt create per unsynced record
+    }
+
+    const candidates = store.guests.filter(
+      (g) =>
+        (!g.event_id || g.event_id === eventId) &&
+        (g.syncedToSheet === false || !existingSheetTokens.has(g.token))
+    );
+
+    let syncedCount = 0;
+    let failedCount = 0;
+    let lastError = '';
+
+    for (const guest of candidates) {
+      if (existingSheetTokens.has(guest.token)) {
+        guest.syncedToSheet = true;
+        continue;
+      }
+      try {
+        const result = await callAppsScript({
+          action: 'create',
+          event_id: eventId,
+          guestName: guest.guestName,
+          nama_tamu: guest.guestName,
+          category: guest.category,
+          kategori: guest.category,
+          quota: guest.quota,
+          kuota_tamu: guest.quota,
+          token: guest.token,
+          baseUrl: originHint,
+          invitationUrl: buildInvitationUrl(originHint, guest.guestName, guest.token),
+          ...(passcode ? { passcode } : {}),
+        });
+        if (isAppsScriptSuccess(result)) {
+          guest.syncedToSheet = true;
+          syncedCount++;
+        } else {
+          failedCount++;
+          lastError = String(result.error || result.message || 'Gagal menulis baris ke Google Sheets.');
+        }
+      } catch (err) {
+        failedCount++;
+        lastError = err instanceof Error ? err.message : 'Gagal menghubungi Google Apps Script.';
+      }
+    }
+
+    saveStore(store);
+    res.json({
+      ok: failedCount === 0 || syncedCount > 0,
+      syncedCount,
+      failedCount,
+      lastError: lastError || undefined,
+    });
+  });
+
+  // Protected: Remove guest token from registry
+  app.delete('/api/checkin/guests/:token', requireStaffAuth, async (req: StaffRequest, res: Response) => {
+    const token = String(req.params?.token || '').trim();
+    const eventId =
+      sanitizePlainText(req.query?.event_id || DEFAULT_EVENT_ID, 64) || DEFAULT_EVENT_ID;
+
+    if (!token || !VALID_TOKEN_RE.test(token)) {
+      res.status(400).json({ ok: false, error: 'Token tidak valid.' });
+      return;
+    }
+
+    const scriptUrl = getValidatedAppsScriptUrl();
+    if (scriptUrl) {
+      try {
+        await callAppsScript({
+          action: 'delete',
+          token,
+          event_id: eventId,
+        });
+      } catch {
+        // Ignore if Apps Script doesn't implement delete
+      }
+    }
+
+    const store = ensureStore();
+    const before = store.guests.length;
+    store.guests = store.guests.filter(
+      (g) => !(g.token === token && (!g.event_id || g.event_id === eventId))
+    );
+    if (store.guests.length !== before) {
+      saveStore(store);
+    }
+
+    res.json({ ok: true, token });
   });
 
   // Protected: Lookup guest by QR token (matches { action: "lookupGuest", secret, token, event_id })
@@ -654,6 +1142,35 @@ async function startServer() {
         });
         const norm = normalizeAppsScriptResponse(raw, token, eventId);
         if (!norm.ok || !norm.guest) {
+          // Check local unsynced guest created from Daftar Tamu UI
+          const store = ensureStore();
+          const localUnsynced = store.guests.find(
+            (g) =>
+              g.syncedToSheet === false &&
+              g.token === token &&
+              (!g.event_id || g.event_id === eventId)
+          );
+          if (localUnsynced) {
+            if (to && normalizeName(localUnsynced.guestName) !== normalizeName(to)) {
+              res.status(403).json({
+                ok: false,
+                valid: false,
+                reason: 'NAME_MISMATCH',
+                error: `Parameter tamu "${to}" tidak sesuai dengan pemilik token resmi (${localUnsynced.guestName}).`,
+              });
+              return;
+            }
+            const localCheckedIn =
+              localUnsynced.status === 'HADIR' || Boolean(localUnsynced.checkedInAt);
+            res.json({
+              ok: true,
+              valid: true,
+              alreadyCheckedIn: localCheckedIn,
+              guest: localUnsynced,
+            });
+            return;
+          }
+
           res.status(404).json({
             ok: false,
             valid: false,
@@ -671,6 +1188,7 @@ async function startServer() {
           });
           return;
         }
+        syncGuestToLocalStore({ ...norm.guest, syncedToSheet: true });
         res.json({
           ok: true,
           valid: true,
@@ -758,6 +1276,52 @@ async function startServer() {
         const norm = normalizeAppsScriptResponse(raw, token, eventId);
 
         if (!norm.ok) {
+          // If this token is local-only (not yet in Sheet), handle confirm in local store
+          if (!norm.alreadyCheckedIn) {
+            const store = ensureStore();
+            const localIdx = store.guests.findIndex(
+              (g) =>
+                g.syncedToSheet === false &&
+                g.token === token &&
+                (!g.event_id || g.event_id === eventId)
+            );
+            if (localIdx !== -1) {
+              const localGuest = store.guests[localIdx];
+              if (to && normalizeName(localGuest.guestName) !== normalizeName(to)) {
+                res.status(403).json({
+                  ok: false,
+                  valid: false,
+                  error: 'Nama tamu tidak sesuai dengan token undangan.',
+                });
+                return;
+              }
+              if (localGuest.status === 'HADIR' || localGuest.checkedInAt) {
+                res.status(409).json({
+                  ok: false,
+                  valid: true,
+                  alreadyCheckedIn: true,
+                  error: `Token sudah digunakan untuk check-in pada ${localGuest.checkedInAt}.`,
+                  guest: localGuest,
+                });
+                return;
+              }
+              const ts = formatWibNow();
+              localGuest.status = 'HADIR';
+              localGuest.checkedInAt = ts;
+              if (note) localGuest.note = note;
+              store.guests[localIdx] = localGuest;
+              saveStore(store);
+              res.json({
+                ok: true,
+                valid: true,
+                alreadyCheckedIn: false,
+                checkedInAt: ts,
+                guest: localGuest,
+              });
+              return;
+            }
+          }
+
           const status = norm.alreadyCheckedIn ? 409 : 400;
           res.status(status).json({
             ok: false,
@@ -770,23 +1334,26 @@ async function startServer() {
         }
 
         const confirmedAt = norm.checkedInAt || norm.guest?.checkedInAt || formatWibNow();
+        const confirmedGuest: GuestRecord = norm.guest
+          ? { ...norm.guest, status: 'HADIR', checkedInAt: confirmedAt, syncedToSheet: true }
+          : {
+              event_id: eventId,
+              guestName: to || 'Tamu Undangan',
+              token,
+              category: 'Tamu Undangan',
+              quota: 1,
+              status: 'HADIR',
+              checkedInAt: confirmedAt,
+              note,
+              syncedToSheet: true,
+            };
+        syncGuestToLocalStore(confirmedGuest);
         res.json({
           ok: true,
           valid: true,
           alreadyCheckedIn: false,
           checkedInAt: confirmedAt,
-          guest: norm.guest
-            ? { ...norm.guest, status: 'HADIR', checkedInAt: confirmedAt }
-            : {
-                event_id: eventId,
-                guestName: to || 'Tamu Undangan',
-                token,
-                category: 'Tamu Undangan',
-                quota: 1,
-                status: 'HADIR',
-                checkedInAt: confirmedAt,
-                note,
-              },
+          guest: confirmedGuest,
         });
         return;
       } catch (err) {
