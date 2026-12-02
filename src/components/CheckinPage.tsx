@@ -973,8 +973,8 @@ export const CheckinPage: React.FC<CheckinPageProps> = ({ onBackToInvitation }) 
                       : 'Environment Variables belum diatur'}
                   </p>
                   <p className="m-0 text-amber-100/90">
-                    Untuk menggunakan Petugas Check-In di Cloudflare Pages, tambahkan variabel berikut pada{' '}
-                    <span className="font-semibold text-white">Settings &rarr; Environment variables</span> lalu deploy ulang:
+                    Untuk menggunakan Petugas Check-In di Cloudflare Workers &amp; Pages, tambahkan variabel berikut pada{' '}
+                    <span className="font-semibold text-white">Settings &rarr; Variables and secrets</span> lalu deploy ulang:
                   </p>
                   <ul className="list-disc pl-5 space-y-1 text-[12px] text-[#f5ebd8] m-0">
                     <li>
