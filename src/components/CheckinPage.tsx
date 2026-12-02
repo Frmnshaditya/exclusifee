@@ -89,11 +89,15 @@ export const CheckinPage: React.FC<CheckinPageProps> = ({ onBackToInvitation }) 
     envConfigured: boolean;
     claimed: boolean;
     appsScriptConnected: boolean;
+    needsServerConfig: boolean;
+    staticApiMissing: boolean;
   }>({
     loading: true,
     envConfigured: false,
     claimed: false,
     appsScriptConnected: false,
+    needsServerConfig: false,
+    staticApiMissing: false,
   });
 
   const [passcodeInput, setPasscodeInput] = useState('');
@@ -147,6 +151,7 @@ export const CheckinPage: React.FC<CheckinPageProps> = ({ onBackToInvitation }) 
   const rafRef = useRef<number | null>(null);
   const cameraStartingRef = useRef(false);
   const staffTokenRef = useRef<string | null>(null);
+  const staffPasscodeRef = useRef<string>('');
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -187,7 +192,13 @@ export const CheckinPage: React.FC<CheckinPageProps> = ({ onBackToInvitation }) 
     let active = true;
     setAuthStatus((prev) => ({ ...prev, loading: true }));
     fetch('/api/checkin/auth-status')
-      .then((res) => res.json())
+      .then(async (res) => {
+        const contentType = res.headers.get('content-type') || '';
+        if (!contentType.includes('application/json')) {
+          throw new Error('STATIC_API_MISSING');
+        }
+        return res.json();
+      })
       .then((data) => {
         if (!active) return;
         setAuthStatus({
@@ -195,11 +206,17 @@ export const CheckinPage: React.FC<CheckinPageProps> = ({ onBackToInvitation }) 
           envConfigured: Boolean(data.envConfigured),
           claimed: Boolean(data.claimed),
           appsScriptConnected: Boolean(data.appsScriptConnected),
+          needsServerConfig: Boolean(data.needsServerConfig),
+          staticApiMissing: false,
         });
       })
-      .catch(() => {
+      .catch((err) => {
         if (!active) return;
-        setAuthStatus((prev) => ({ ...prev, loading: false }));
+        setAuthStatus((prev) => ({
+          ...prev,
+          loading: false,
+          staticApiMissing: err instanceof Error && err.message === 'STATIC_API_MISSING',
+        }));
       });
     return () => {
       active = false;
@@ -543,6 +560,9 @@ export const CheckinPage: React.FC<CheckinPageProps> = ({ onBackToInvitation }) 
           token: validation.guest.token,
           event_id: parsed.eventId || validation.guest.event_id || INVITATION_DATA.eventId,
           note: staffNote.trim(),
+          ...(!authStatus.envConfigured && staffPasscodeRef.current
+            ? { passcode: staffPasscodeRef.current }
+            : {}),
         }),
       });
       const data = await res.json();
@@ -593,18 +613,29 @@ export const CheckinPage: React.FC<CheckinPageProps> = ({ onBackToInvitation }) 
     if (!passcodeInput.trim() || authSubmitting) return;
     setAuthSubmitting(true);
     setAuthError(null);
+    const enteredPasscode = passcodeInput.trim();
     const needsSetup = !authStatus.envConfigured && !authStatus.claimed;
     const endpoint = needsSetup ? '/api/checkin/auth/setup' : '/api/checkin/auth/login';
     try {
       const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ passcode: passcodeInput.trim() }),
+        body: JSON.stringify({ passcode: enteredPasscode }),
       });
+      const contentType = res.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        setAuthError(
+          'Backend API check-in belum aktif pada hosting ini. Pastikan Functions (/functions/api) atau server Node berjalan.'
+        );
+        return;
+      }
       const data = await res.json();
       if (!res.ok || !data.accessToken) {
         setAuthError(data.error || 'Gagal memverifikasi passcode.');
         return;
+      }
+      if (!authStatus.envConfigured && authStatus.appsScriptConnected) {
+        staffPasscodeRef.current = enteredPasscode;
       }
       staffTokenRef.current = data.accessToken;
       setStaffToken(data.accessToken);
@@ -927,56 +958,88 @@ export const CheckinPage: React.FC<CheckinPageProps> = ({ onBackToInvitation }) 
               <p className="text-[13px] font-light-body text-white/75 leading-relaxed mb-6">
                 {authStatus.appsScriptConnected
                   ? 'Terhubung langsung ke Google Sheets & Google Apps Script.'
+                  : authStatus.needsServerConfig
+                  ? 'Server API aktif. Lengkapi Environment Variables di dashboard hosting untuk menghubungkan Google Sheets & passcode petugas.'
+                  : authStatus.staticApiMissing
+                  ? 'Endpoint API backend belum aktif pada domain ini.'
                   : 'Mode preview database lokal (siap dihubungkan ke Google Apps Script URL).'}
               </p>
 
-              <form onSubmit={handleAuthSubmit} className="space-y-4">
-                <div className="flex items-start gap-2.5 text-white/90">
-                  <KeyRound className="h-5 w-5 text-[#f5ebd8] shrink-0 mt-0.5" aria-hidden="true" />
-                  <div>
-                    <h3 className="text-[14px] font-bold text-white m-0">
-                      {needsFirstRunSetup ? 'Buat Passcode Petugas' : 'Masuk Petugas Check-In'}
-                    </h3>
-                    <p className="text-[12px] font-light-body text-white/70 mt-0.5 mb-0">
-                      {needsFirstRunSetup
-                        ? 'Atur passcode awal resepsionis (min. 4 karakter) untuk membuka kamera pemindai.'
-                        : 'Masukkan passcode resepsionis untuk langsung membuka halaman kamera check-in.'}
-                    </p>
-                  </div>
-                </div>
-
-                <div>
-                  <label htmlFor="staff-passcode" className="sr-only">
-                    Passcode Petugas
-                  </label>
-                  <input
-                    id="staff-passcode"
-                    type="password"
-                    value={passcodeInput}
-                    onChange={(e) => setPasscodeInput(e.target.value)}
-                    placeholder={needsFirstRunSetup ? 'Buat passcode (min. 4 karakter)' : 'Masukkan passcode petugas'}
-                    className="w-full rounded-xl border border-white/20 bg-white/10 px-4 py-3 text-[15px] text-white placeholder:text-white/45 focus:outline-none focus:border-[#f5ebd8]"
-                  />
-                </div>
-
-                {authError && (
-                  <p role="alert" className="text-[13px] text-amber-200 m-0">
-                    {authError}
+              {authStatus.needsServerConfig || authStatus.staticApiMissing ? (
+                <div className="space-y-4 rounded-xl border border-amber-300/30 bg-amber-950/35 p-4 text-[13px] text-amber-100 leading-relaxed">
+                  <p className="font-bold text-white m-0">
+                    {authStatus.staticApiMissing
+                      ? 'Backend API (/api/checkin) belum aktif'
+                      : 'Environment Variables belum diatur'}
                   </p>
-                )}
+                  <p className="m-0 text-amber-100/90">
+                    Untuk menggunakan Petugas Check-In di Cloudflare Pages, tambahkan variabel berikut pada{' '}
+                    <span className="font-semibold text-white">Settings &rarr; Environment variables</span> lalu deploy ulang:
+                  </p>
+                  <ul className="list-disc pl-5 space-y-1 text-[12px] text-[#f5ebd8] m-0">
+                    <li>
+                      <code className="text-white">CHECKIN_STAFF_PASSCODE</code> — passcode masuk petugas resepsionis
+                    </li>
+                    <li>
+                      <code className="text-white">GOOGLE_APPS_SCRIPT_URL</code> — URL Web App Google Apps Script Anda
+                    </li>
+                    <li>
+                      <code className="text-white">EVENT_ID</code> — isi <code className="text-white">EVENT001</code>
+                    </li>
+                    <li>
+                      <code className="text-white">APPS_SCRIPT_SECRET</code> — opsional (jika diatur di Apps Script)
+                    </li>
+                  </ul>
+                </div>
+              ) : (
+                <form onSubmit={handleAuthSubmit} className="space-y-4">
+                  <div className="flex items-start gap-2.5 text-white/90">
+                    <KeyRound className="h-5 w-5 text-[#f5ebd8] shrink-0 mt-0.5" aria-hidden="true" />
+                    <div>
+                      <h3 className="text-[14px] font-bold text-white m-0">
+                        {needsFirstRunSetup ? 'Buat Passcode Petugas' : 'Masuk Petugas Check-In'}
+                      </h3>
+                      <p className="text-[12px] font-light-body text-white/70 mt-0.5 mb-0">
+                        {needsFirstRunSetup
+                          ? 'Atur passcode awal resepsionis (min. 4 karakter) untuk membuka kamera pemindai.'
+                          : 'Masukkan passcode resepsionis untuk langsung membuka halaman kamera check-in.'}
+                      </p>
+                    </div>
+                  </div>
 
-                <button
-                  type="submit"
-                  disabled={authSubmitting}
-                  className="w-full rounded-full bg-white text-[#302218] py-3 px-6 min-h-[48px] text-[14px] font-bold tracking-wide cursor-pointer hover:bg-[#f5ebd8] transition-colors border-0 whitespace-nowrap"
-                >
-                  {authSubmitting
-                    ? 'Membuka Kamera...'
-                    : needsFirstRunSetup
-                    ? 'Simpan & Buka Kamera Check-In'
-                    : 'Masuk & Buka Kamera Check-In'}
-                </button>
-              </form>
+                  <div>
+                    <label htmlFor="staff-passcode" className="sr-only">
+                      Passcode Petugas
+                    </label>
+                    <input
+                      id="staff-passcode"
+                      type="password"
+                      value={passcodeInput}
+                      onChange={(e) => setPasscodeInput(e.target.value)}
+                      placeholder={needsFirstRunSetup ? 'Buat passcode (min. 4 karakter)' : 'Masukkan passcode petugas'}
+                      className="w-full rounded-xl border border-white/20 bg-white/10 px-4 py-3 text-[15px] text-white placeholder:text-white/45 focus:outline-none focus:border-[#f5ebd8]"
+                    />
+                  </div>
+
+                  {authError && (
+                    <p role="alert" className="text-[13px] text-amber-200 m-0">
+                      {authError}
+                    </p>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={authSubmitting}
+                    className="w-full rounded-full bg-white text-[#302218] py-3 px-6 min-h-[48px] text-[14px] font-bold tracking-wide cursor-pointer hover:bg-[#f5ebd8] transition-colors border-0 whitespace-nowrap"
+                  >
+                    {authSubmitting
+                      ? 'Membuka Kamera...'
+                      : needsFirstRunSetup
+                      ? 'Simpan & Buka Kamera Check-In'
+                      : 'Masuk & Buka Kamera Check-In'}
+                  </button>
+                </form>
+              )}
             </section>
           </div>
         ) : activeTab === 'scan' ? (
