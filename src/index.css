@@ -1,0 +1,589 @@
+@import "tailwindcss";
+
+@font-face {
+  font-family: "the_seasons";
+  src: url("/fonts/the_seasons.ttf") format("truetype");
+  font-weight: normal;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "-regular-light";
+  src: url("/fonts/Roboto-Light.ttf") format("truetype");
+  font-weight: 300;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "-regular-regular";
+  src: url("/fonts/Roboto-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "-regular-black";
+  src: url("/fonts/Roboto-Black.ttf") format("truetype");
+  font-weight: 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --dj-brown: #302218;
+  --dj-white: #ffffff;
+  --dj-cream: #f5ebd8;
+  overscroll-behavior: none;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background-color: #302218;
+  color: #ffffff;
+  font-family: "-regular-light", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+html::-webkit-scrollbar,
+body::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+.font-seasons {
+  font-family: "the_seasons", Georgia, serif;
+}
+
+.font-light-body {
+  font-family: "-regular-light", sans-serif;
+}
+
+.font-regular-body {
+  font-family: "-regular-regular", sans-serif;
+}
+
+.font-black-body {
+  font-family: "-regular-black", sans-serif;
+}
+
+/* =========================================================
+   EXACT ANIMATE.CSS 4.1.1 KEYFRAMES & DREAMY JAVANESE MOTION
+   ========================================================= */
+@keyframes djFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes djFadeOut {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+    transform: scale(1.04);
+  }
+}
+
+@keyframes djFadeInDown {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -32px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes djFadeInUp {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 32px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes djFadeInLeft {
+  from {
+    opacity: 0;
+    transform: translate3d(-36px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes djFadeInRight {
+  from {
+    opacity: 0;
+    transform: translate3d(36px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes djFlash {
+  0%,
+  50%,
+  100% {
+    opacity: 1;
+  }
+  25%,
+  75% {
+    opacity: 0.55;
+  }
+}
+
+@keyframes animleft {
+  0% {
+    transform: translate(0%, 0%) rotate(0deg);
+  }
+  50% {
+    transform: translate(0%, 0%) rotate(6deg);
+  }
+  100% {
+    transform: translate(0%, 0%) rotate(0deg);
+  }
+}
+
+@keyframes animcenter {
+  0% {
+    transform: translate(0%, 0%) rotate(0deg);
+  }
+  25% {
+    transform: translate(0%, 0%) rotate(3deg);
+  }
+  75% {
+    transform: translate(0%, 0%) rotate(-3deg);
+  }
+  100% {
+    transform: translate(0%, 0%) rotate(0deg);
+  }
+}
+
+@keyframes animright {
+  0% {
+    transform: translate(0%, 0%) rotate(0deg);
+  }
+  50% {
+    transform: translate(0%, 0%) rotate(-6deg);
+  }
+  100% {
+    transform: translate(0%, 0%) rotate(0deg);
+  }
+}
+
+@keyframes floatParticle {
+  0% {
+    transform: translate3d(0, 0, 0) scale(0.9);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.75;
+  }
+  80% {
+    opacity: 0.45;
+  }
+  100% {
+    transform: translate3d(18px, -110px, 0) scale(1.1);
+    opacity: 0;
+  }
+}
+
+@keyframes scrollWheelBounce {
+  0% {
+    transform: translateY(0);
+    opacity: 1;
+  }
+  65% {
+    transform: translateY(7px);
+    opacity: 0.35;
+  }
+  100% {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+.dj-anim-flash {
+  animation: djFlash 3s 0.6s infinite both;
+}
+
+.dj-cover-fade-in {
+  animation: djFadeIn 1s 0s ease both;
+}
+
+.dj-cover-wedding-of {
+  animation: djFadeInDown 1s 0.8s ease both;
+}
+
+.dj-cover-couple {
+  animation: djFadeIn 1s 1s ease both;
+}
+
+.dj-cover-date {
+  animation: djFadeInUp 1s 1.3s ease both;
+}
+
+.dj-cover-exit {
+  animation: djFadeOut 0.65s ease forwards;
+}
+
+/* Scroll Reveal enter/exit */
+.dj-reveal {
+  will-change: opacity, transform;
+  transition: opacity 0.45s ease-out, transform 0.45s ease-out;
+}
+
+.dj-reveal-hidden {
+  opacity: 0;
+  pointer-events: auto;
+}
+
+.dj-reveal-hidden[data-dir="up"] {
+  transform: translate3d(0, 26px, 0);
+}
+.dj-reveal-hidden[data-dir="down"] {
+  transform: translate3d(0, -26px, 0);
+}
+.dj-reveal-hidden[data-dir="left"] {
+  transform: translate3d(-28px, 0, 0);
+}
+.dj-reveal-hidden[data-dir="right"] {
+  transform: translate3d(28px, 0, 0);
+}
+.dj-reveal-hidden[data-dir="fade"] {
+  transform: translate3d(0, 0, 0);
+}
+
+.dj-reveal-visible[data-dir="up"] {
+  animation: djFadeInUp var(--reveal-dur, 1s) var(--reveal-delay, 0s) ease both;
+}
+.dj-reveal-visible[data-dir="down"] {
+  animation: djFadeInDown var(--reveal-dur, 1s) var(--reveal-delay, 0s) ease both;
+}
+.dj-reveal-visible[data-dir="left"] {
+  animation: djFadeInLeft var(--reveal-dur, 1s) var(--reveal-delay, 0s) ease both;
+}
+.dj-reveal-visible[data-dir="right"] {
+  animation: djFadeInRight var(--reveal-dur, 1s) var(--reveal-delay, 0s) ease both;
+}
+.dj-reveal-visible[data-dir="fade"] {
+  animation: djFadeIn var(--reveal-dur, 1s) var(--reveal-delay, 0s) ease both;
+}
+
+/* Continuous sway ornaments */
+.anim_left {
+  animation: animleft var(--sway-dur, 7s) ease-in-out infinite alternate;
+  transform-origin: bottom left;
+}
+
+.anim_center {
+  animation: animcenter var(--sway-dur, 8s) ease-in-out infinite alternate;
+  transform-origin: bottom center;
+}
+
+.anim_right {
+  animation: animright var(--sway-dur, 5s) ease-in-out infinite alternate;
+  transform-origin: bottom right;
+}
+
+/* =========================================================
+   MASKS, PARCHMENT TEXTURES & GRADIENT SCRIMS
+   ========================================================= */
+.dj-cover-bg {
+  background-color: #302218;
+  background-image: url("/assets/javanese/Javanese_bg_cover.webp");
+  background-size: 100% auto;
+  background-position: 0% 0%;
+  background-repeat: repeat-y;
+}
+
+.dj-paper-mask-5 {
+  mask-image: url("/assets/javanese/Javanese_Paperize__5_.webp");
+  -webkit-mask-image: url("/assets/javanese/Javanese_Paperize__5_.webp");
+  mask-size: 100% 100%;
+  -webkit-mask-size: 100% 100%;
+  mask-repeat: no-repeat;
+  -webkit-mask-repeat: no-repeat;
+}
+
+.dj-paper-mask-3 {
+  mask-image: url("/assets/javanese/Javanese_Paperize__3_.webp");
+  -webkit-mask-image: url("/assets/javanese/Javanese_Paperize__3_.webp");
+  mask-size: 100% 100%;
+  -webkit-mask-size: 100% 100%;
+  mask-repeat: no-repeat;
+  -webkit-mask-repeat: no-repeat;
+}
+
+.dj-paperize-surface {
+  background-color: #302218;
+  background-image: url("/assets/javanese/Javanese_Paperize.webp");
+  background-size: 100% 100%;
+  background-repeat: no-repeat;
+}
+
+.dj-countdown-card {
+  background-image: url("/assets/javanese/Javanese_Paperize__6_.webp");
+  background-size: 92% 100%;
+  background-position: center;
+  background-repeat: no-repeat;
+}
+
+.overlay-cover-top {
+  height: 50%;
+  width: 100%;
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 2;
+  background: linear-gradient(0deg, rgba(255, 255, 255, 0) 0%, rgba(0, 0, 0, 0.8) 100%);
+  pointer-events: none;
+}
+
+.overlay-cover-bottom {
+  height: 70%;
+  width: 100%;
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  z-index: 2;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0) 0%, rgba(20, 12, 8, 0.88) 100%);
+  pointer-events: none;
+}
+
+/* =========================================================
+   DESKTOP SPLIT SHELL (992px+) VS MOBILE FULL-WIDTH
+   ========================================================= */
+.dj-shell {
+  width: 100%;
+  min-height: 100vh;
+  background-color: #302218;
+}
+
+.dj-desktop-showcase {
+  display: none;
+}
+
+.dj-main-column {
+  width: 100%;
+  position: relative;
+  background-color: #302218;
+  overflow-x: hidden;
+}
+
+@media (min-width: 992px) {
+  .dj-shell {
+    display: flex;
+    height: 100vh;
+    overflow: hidden;
+  }
+
+  .dj-desktop-showcase {
+    display: block;
+    position: relative;
+    flex: 1 1 auto;
+    height: 100vh;
+    overflow: hidden;
+    background-color: #302218;
+  }
+
+  .dj-main-column {
+    width: 540px;
+    flex: 0 0 540px;
+    height: 100vh;
+    overflow-y: auto;
+    overflow-x: hidden;
+    scroll-behavior: auto;
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+
+  .dj-main-column::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+}
+
+/* =========================================================
+   BOTTOM NAVIGATION BAR
+   ========================================================= */
+.dj-bottom-bar {
+  position: fixed;
+  width: 100vw;
+  padding: 0 20px 20px;
+  bottom: 0;
+  left: 0;
+  z-index: 90;
+  text-align: center;
+  pointer-events: none;
+}
+
+.dj-bottom-bar .wrapper {
+  pointer-events: auto;
+  background-color: rgba(48, 34, 24, 0.96);
+  padding: 10px;
+  border-radius: 100px;
+  display: inline-block;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45);
+}
+
+.dj-bottom-bar .wrapper ul {
+  padding-left: 0;
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.dj-bottom-bar .wrapper ul li {
+  list-style: none;
+}
+
+.dj-bottom-bar .wrapper ul li button {
+  display: flex;
+  align-items: center;
+  padding: 7px 10px;
+  border-radius: 100px;
+  color: #ffffff;
+  font-size: 11px;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  transition: background-color 0.25s ease, color 0.25s ease;
+}
+
+.dj-bottom-bar .wrapper ul li button span {
+  max-width: 0;
+  transition: max-width 0.45s ease, margin-left 0.35s ease;
+  display: inline-block;
+  overflow: hidden;
+  white-space: nowrap;
+  margin-left: 0;
+}
+
+.dj-bottom-bar .wrapper ul li button.active {
+  background-color: #ffffff;
+  color: #302218;
+}
+
+.dj-bottom-bar .wrapper ul li button.active span {
+  max-width: 72px;
+  margin-left: 6px;
+}
+
+@media (min-width: 992px) {
+  .dj-bottom-bar-desktop {
+    position: absolute;
+    right: 16px;
+    top: 50%;
+    transform: translateY(-50%);
+    z-index: 95;
+  }
+
+  .dj-bottom-bar-desktop .wrapper {
+    background-color: rgba(48, 34, 24, 0.92);
+    padding: 8px 6px;
+    border-radius: 100px;
+    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45);
+  }
+
+  .dj-bottom-bar-desktop ul {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .dj-bottom-bar-desktop ul li button {
+    width: 34px;
+    height: 34px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 9999px;
+    color: #ffffff;
+    background: transparent;
+    border: none;
+    cursor: pointer;
+    transition: background-color 0.2s ease, color 0.2s ease;
+  }
+
+  .dj-bottom-bar-desktop ul li button.active {
+    background-color: #ffffff;
+    color: #302218;
+  }
+}
+
+/* =========================================================
+   WISHES BUBBLE POINTER & DECORATIVE DETAILS
+   ========================================================= */
+.dj-message-wish {
+  position: relative;
+  padding: 15px;
+  border-radius: 15px;
+  background-color: #ffffff;
+  color: #302218;
+}
+
+.dj-message-wish .dj-arrow-left {
+  width: 0;
+  height: 0;
+  border-top: 7px solid transparent;
+  border-bottom: 7px solid transparent;
+  border-right: 7px solid #ffffff;
+  position: absolute;
+  left: -7px;
+  top: 16px;
+}
+
+/* Hide scrollbar on horizontal story strip */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dj-anim-flash,
+  .dj-cover-fade-in,
+  .dj-cover-wedding-of,
+  .dj-cover-couple,
+  .dj-cover-date,
+  .anim_left,
+  .anim_center,
+  .anim_right,
+  .dj-reveal-visible {
+    animation: none !important;
+  }
+  .dj-reveal-hidden {
+    opacity: 1 !important;
+    transform: none !important;
+  }
+}
